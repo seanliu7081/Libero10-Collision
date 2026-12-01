@@ -48,8 +48,11 @@ These authoring checks do not establish full robot transport or insertion.
 
 Fixed fixtures retain the original sampling order or explicitly preserved source
 pose. In particular, t03/t09 fixed-fixture positions are encoded in the episode
-BDDL and must not be resampled from an unmodified source task. t06 retains the
-original fixed right-of-plate region. t08 starts with the original stove on.
+BDDL and must not be resampled from an unmodified source task. t06 aligns its
+expanded right-of-plate tabletop region (`[0.02, 0.05, 0.26, 0.27]`) with the
+shifted plate (`(0.115, 0.0)`), and plate-placement predicates (`On <obj> <plate>`)
+use a 5 cm (`0.05 m`) horizontal center-distance threshold. t08 starts with the
+original stove on.
 
 ## Reset and observations
 
@@ -86,31 +89,30 @@ hold. These source properties are preserved in the runtime scenes.
 
 ## Evaluation
 
-The current metric is `scene-contact-v1`, provided by `SceneCollisionMonitor`.
-Keep raw LIBERO goal success separate from `scene_collision_free`. For
-collision-free task success require both. Every forbidden cross-object contact
-counts, including target–target, target–distractor, robot–distractor, incorrect
-destination contact and contacts involving the added obstacle. Track original
-objects throughout the rollout, including after release.
+The current metric is `scene-contact-v2`, provided by `SceneCollisionMonitor` and
+aggregated across tasks/suites with `summarize_suite`. Report calibrated LIBERO
+goal success (`raw_goal_success`) independently from total added-obstacle
+collision count (`added_obstacle_collision_count`) and total scene collision
+count (`scene_collision_count`), summed across all evaluated episodes in each
+task and across the 100-episode suite regardless of task success.
 
-Allow only explicit normal task contacts: shallow object support on the measured
-main tabletop; original fingers grasping a goal target; original fingers
-operating the goal's designated handle/knob; and the correct target resting on
-its destination's explicit upper support geometry. Destination support uses the
-current contact point, upward normal, actual geometry face, and the native goal
-region's horizontal footprint where present. Plate support includes its sloped
-facets. Container walls/dividers, wrong plates, table sides/undersides and
-palm/arm contact receive no such exemption. Native success predicates alone do
-not grant permission for contact.
+A cross-object contact counts as a collision only when simulated penetration
+reaches at least **2 mm (`collision_penetration_threshold_m=0.002`)** and is not
+an exempted normal task contact. Exempted contacts are: shallow object support on
+the measured main tabletop (`<= 2 mm`); original fingers grasping/releasing a
+goal target (`target_finger_grasp`); contacts among goal manipulation targets
+(`target_object_contact`, e.g. stacked items in a basket); original fingers
+operating the goal's designated handle/knob (`<= 2 mm`); and the correct target
+resting upward on its destination's explicit upper support geometry within `2 mm`
+and within the goal region's horizontal footprint where present. Container
+walls/dividers (`>= 2 mm`), wrong plates (`>= 2 mm`), table sides/undersides
+(`>= 2 mm`), palm/arm contacts (`>= 2 mm`), distractor contacts (`>= 2 mm`), and
+any `>= 2 mm` contact involving the added obstacle count as collisions.
 
-The default intended-contact penetration tolerance is 1 mm. Upward support uses
-a 35-degree normal limit and contact-point/top-face checks. The monitor observes
-every physics substep using `distance <= includemargin`, without temporal
-filtering. Record initial, physics and endpoint contact samples separately;
-onsets are counted per owner pair. A forbidden contact remains an episode failure
-after separation. Allowed contacts are counted separately by reason. Shallow
-allowed support contacts have no speed/force threshold; the metric does not
-measure impact severity.
+Upward support uses a 35-degree normal limit and contact-point/top-face checks.
+The monitor observes every physics substep without temporal filtering. Onsets are
+counted per owner pair when penetration crosses the `2 mm` threshold. Allowed
+contacts and sub-2 mm non-exempted grazes are counted separately.
 
 Same-owner internal contacts are excluded, including robot self-contact and
 fixture mechanics. The legacy `AddedObstacleCollisionMonitor` retains

@@ -1,7 +1,8 @@
 """Controlled contacts against the real compiled scene geometry.
 
 Unlike physical integration probes, these tests inject a single contact record
-to exercise boundary conditions for the scene-contact-v1 exceptions.
+to exercise boundary conditions for the scene-contact-v2 exceptions and 2 mm
+collision penetration threshold.
 """
 
 from types import SimpleNamespace
@@ -16,7 +17,10 @@ pytestmark = pytest.mark.simulation
 
 
 def assert_classification(env, first, second, *, allowed, reason=None,
-                          distance=-.0001, margin=0., normal=(0, 0, 1), point=None):
+                          subthreshold=False, distance=None, margin=0.,
+                          normal=(0, 0, 1), point=None):
+    if distance is None:
+        distance = -.001 if allowed else -.0025
     model, data = env.sim.model, env.sim.data
     ids = [model.geom_name2id(g) if isinstance(g, str) else g for g in (first, second)]
     contact = SimpleNamespace(geom1=ids[0], geom2=ids[1], dist=distance,
@@ -36,8 +40,11 @@ def assert_classification(env, first, second, *, allowed, reason=None,
     with monitor:
         result = monitor.result(raw_goal_success=False)
     assert result["scene_collision_free"] is allowed
+    assert result["scene_collision_count"] == (0 if allowed else 1)
     if reason is not None:
         assert result["allowed_contacts_by_reason"].get(reason, {}).get("initial", 0) == 1
+    if subthreshold:
+        assert result["subthreshold_contact_samples_by_phase"]["initial"] == 1
     if not allowed:
         assert result["initial_contact_samples"] == 1
         assert result["distinct_onset_events"] == 1
@@ -51,13 +58,14 @@ def top_point(env, geom):
     return env.sim.data.geom_xpos[gid] + rotation[:, axis] * env.sim.model.geom_size[gid, axis] * sign
 
 
-def test_table_finger_and_contact_margin_boundaries():
+def test_table_finger_target_pair_and_2mm_penetration_boundaries():
     with load_episode("t00", 0, render_size=128) as (env, _, _):
         monitor = SceneCollisionMonitor(env)
         finger = next(iter(monitor._finger_geoms))
         arm = next(g for g, item in monitor.geometry.items()
                    if item["owner"] == "robot" and g not in monitor._finger_geoms)
         target = "alphabet_soup_1_g1"
+        second_target = "tomato_sauce_1_g1"
         distractor = "cream_cheese_1_g1"
         obstacle = next(g for g, item in monitor.geometry.items()
                         if item["owner"] == "collision_obstacle_1")
@@ -68,17 +76,31 @@ def test_table_finger_and_contact_margin_boundaries():
                               point=top, normal=(0, 0, -1))
         assert_classification(env, table, target, allowed=False, point=top, normal=(1, 0, 0))
         assert_classification(env, table, target, allowed=False, point=top - [0, 0, .1])
-        assert_classification(env, table, target, allowed=False, point=top, distance=-.0011)
-        assert_classification(env, finger, target, allowed=True, reason="target_finger_grasp")
-        assert_classification(env, finger, target, allowed=False, distance=-.0011)
-        assert_classification(env, arm, target, allowed=False)
-        assert_classification(env, finger, distractor, allowed=False)
-        assert_classification(env, finger, obstacle, allowed=False)
+        assert_classification(env, table, target, allowed=True, reason="tabletop_support",
+                              point=top, distance=-.0019)
+        assert_classification(env, table, target, allowed=False, point=top, distance=-.0021)
+        # Soft fingerpad compression on a manipulation target and target-target
+        # contact are exempted even above 2 mm.
+        assert_classification(env, finger, target, allowed=True, reason="target_finger_grasp", distance=-.004)
+        assert_classification(env, target, second_target, allowed=True,
+                              reason="target_object_contact", distance=-.0035)
+        # Sub-2mm non-exempted contacts are subthreshold grazes, not collisions.
+        assert_classification(env, arm, target, allowed=True, subthreshold=True, distance=-.0015)
+        assert_classification(env, finger, obstacle, allowed=True, subthreshold=True, distance=-.0005)
+        assert_classification(env, target, distractor, allowed=True, subthreshold=True, distance=-.0019)
+        # >= 2 mm non-exempted contacts count as collisions.
+        assert_classification(env, arm, target, allowed=False, distance=-.0025)
+        assert_classification(env, finger, distractor, allowed=False, distance=-.0025)
+        assert_classification(env, finger, obstacle, allowed=False, distance=-.0021)
+        assert_classification(env, target, distractor, allowed=False, distance=-.0021)
         assert_classification(env, target, distractor, allowed=True, distance=.001, margin=0.)
-        assert_classification(env, target, distractor, allowed=False, distance=.001, margin=.001)
+        assert_classification(env, target, distractor, allowed=True, subthreshold=True,
+                              distance=.001, margin=.001)
         for tolerance in [-.001, float("nan"), float("inf")]:
             with pytest.raises(ValueError):
                 SceneCollisionMonitor(env, intended_contact_tolerance_m=tolerance)
+            with pytest.raises(ValueError):
+                SceneCollisionMonitor(env, collision_penetration_threshold_m=tolerance)
 
 
 def test_only_correct_plate_upper_surface_is_allowed():

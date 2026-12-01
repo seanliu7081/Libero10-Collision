@@ -7433,6 +7433,9 @@
         "bootstrap_range": "-0.50 0.40 -0.48 0.42",
         "fixture_clamps": [],
         "init_insertion": "prepend",
+        "region_overrides": {
+          "plate_right_region": "0.02 0.05 0.26 0.27"
+        },
         "workspace": "living_room_table"
       },
       "episodes": [
@@ -7449,14 +7452,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.16,
@@ -7559,7 +7568,7 @@
             "artifact_sha256": {
               "initial_state.npy": "869f72080477278440ceebb031694f0d3fbf45394e265089f7b7688fcce4469f",
               "obstacle_asset.json": "97731b1fd27f2b343a6e8e10fff4f1b4e1d03710e5750803c4f7b470f7876d96",
-              "task.bddl": "8718ff6160ca7b20400bf5ad650d288fad78d99ed14a6cea98e9211efdbb9290"
+              "task.bddl": "ef1bc3a1252884f495cbae7844518fe12c7813c7eca16627a0d41be743e34851"
             },
             "initial_observation_sha256": "97628048a63bc40b5a6058df4ca05987cfc5df95e8a8b34628e10a42278a4b96"
           }
@@ -7577,14 +7586,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.18,
@@ -7687,7 +7702,7 @@
             "artifact_sha256": {
               "initial_state.npy": "57d6f451718d89a597bc2fd49add7f8464c490c5c3809f4eb52f5933ac8ffa9c",
               "obstacle_asset.json": "3bf36f1b85121943d5063cc8377512a645a71de2fcd16a31a07e88f940d8a9e1",
-              "task.bddl": "110df45c41160afbeb278837f218a60a0ec11631ffa8fa5ecd81686c05be9475"
+              "task.bddl": "4c1c6caaefd9bcd5cb1eab09e07bae3231a1b4ccf20a091192fa853b30eb12ec"
             },
             "initial_observation_sha256": "637691530b216dfa992e82e3066d9b2c6d056e07fdb4769013a43587e990f57b"
           }
@@ -7705,14 +7720,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.14,
@@ -7815,7 +7836,7 @@
             "artifact_sha256": {
               "initial_state.npy": "c80cf4e6989c11a644cb7fe755ade0059c1a1b81827a64c1c0e6630f6cdb5b4d",
               "obstacle_asset.json": "eb5b5e2c33acd8b56b9868661671f0a8bea4e9e4f2441144c0ff3803fe35ccd2",
-              "task.bddl": "0bf97338e7ce07b1007e79f04406a3264c5d14de7fa510d7775fdc2972e982bd"
+              "task.bddl": "f18994f675a4fa37686db50c38c277c95374f0d15a0fbd36e7d297c70c4f3441"
             },
             "initial_observation_sha256": "570d4bc5e927825fc34f8b3e748b473e9d5be9ba23a376358f386995142189af"
           }
@@ -7833,14 +7854,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.17,
@@ -7943,7 +7970,7 @@
             "artifact_sha256": {
               "initial_state.npy": "6132484b785b94169463fb89f91198dc0dfb3b503cee5b489840fd8e920b3163",
               "obstacle_asset.json": "5ca16432610e234e4a810e2e03e49605aa7eb99a86f722a3865fe076b060cdaa",
-              "task.bddl": "d3a9a8e958f3caf88343e53a030761499eeb134119e962de3cbf722b23dacdba"
+              "task.bddl": "601f45fe682f98d97d4809f3191d87e7d918172616a76e5bb11527a27c073d60"
             },
             "initial_observation_sha256": "327cad8a83a05a917b45eebebd50c69d329356967f70295567d70319b45488a8"
           }
@@ -7961,14 +7988,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.15,
@@ -8071,7 +8104,7 @@
             "artifact_sha256": {
               "initial_state.npy": "d7593009c9807a2a27d296863dba76bd98f06dbf95018a497b54e8cc92aeed8d",
               "obstacle_asset.json": "684892977237ba15904b607b63d2c00e976a6d7afa696ea84a5fc249eb15d24f",
-              "task.bddl": "1a91a0ccd78ae2e950007e6ba1aee0b3b2226eefccd4a242be988d7de08be584"
+              "task.bddl": "83b74f6d106e64c811921f02d7376ffe48da425f3e80867778787bfe4d8cbdc6"
             },
             "initial_observation_sha256": "279a6aac850aa887052c1a03238ee0ba7cbfd647725c60d74678d7a22b3230b9"
           }
@@ -8089,14 +8122,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.285,
@@ -8199,7 +8238,7 @@
             "artifact_sha256": {
               "initial_state.npy": "8eaad2039f48b3d93ee6bb02d3f72b1d8790e641845ab4e5ecbd1d2559ccd45c",
               "obstacle_asset.json": "1f76c70d14aeb52008cf57e6a3b85565836228915489ebe25ddc34784bd5882d",
-              "task.bddl": "91e23d9ca875569ee12619ac762db9f8617232408cb7f7dbf038f611dff1fbc3"
+              "task.bddl": "4323bdc5586186da3af0fb20968db408677e8000372b89bd4c78c8e3cd7ac0ce"
             },
             "initial_observation_sha256": "cde35dc83c65d20df59c488695da244d37835590978446ea0cb257f3a2848d51"
           }
@@ -8217,14 +8256,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.275,
@@ -8327,7 +8372,7 @@
             "artifact_sha256": {
               "initial_state.npy": "b61e61dfb69c7c0b922a08ad723b6edc61fe3c4c07e1fb314c0f84fc25d17014",
               "obstacle_asset.json": "dba3b5fb0ff67661dc6f08bfe002eddb6604b056320d99d29787d5fb71350def",
-              "task.bddl": "11237c010c8cac90508839e1f8c21dca5d3b9da95d2f814058cefc8d75620743"
+              "task.bddl": "9dced24b737bb188ac51fea12c34fb8004cb2d51e75472e3525ef3324047d0ea"
             },
             "initial_observation_sha256": "8383e5bf3ba15920173bb5a8d055d5e65026f30c2abb2c41ba9eb8e07724bdcb"
           }
@@ -8345,14 +8390,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.29,
@@ -8459,7 +8510,7 @@
             "artifact_sha256": {
               "initial_state.npy": "3f1666603a04959ef8460ec7d81683149aacbe824bb7cbe5d8809a95aa8805d5",
               "obstacle_asset.json": "c1d9e9ea7565ac04325faffd047128c41f1648d77c4046ed7e9a9aa63dbf49ba",
-              "task.bddl": "aa1ac5f5ac460e73025f7c2eaea2b73cbed286d51ed36602b46cbe12d1086e40"
+              "task.bddl": "88563b1e8a1a22ab9e6583d41d7fb28022a11a312228145a2b5c6fdf098678d8"
             },
             "initial_observation_sha256": "0357b228101a93c180efdf10469cb93092f22daba04d1f1c8ad3883bfc016cef"
           }
@@ -8477,14 +8528,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.27,
@@ -8587,7 +8644,7 @@
             "artifact_sha256": {
               "initial_state.npy": "cc5d2f3c2250011d78f238f32fde834862b224d8074359dadc757ebe457d6082",
               "obstacle_asset.json": "00730788151e24448ef3e17ed9ea088b79f571cdb26d4831827f86574ca7a619",
-              "task.bddl": "b6c801f339e0a94268a2b0237914f06933eb99d14b941fd07f1544611b58ffbe"
+              "task.bddl": "c48315bf8b6c2899f387db55d8d4c568072808f1cd904412ed321af71c186a49"
             },
             "initial_observation_sha256": "55617fe29ca6964a3708041106150a4f1ec30f58bae144c3c58de07397c17a6a"
           }
@@ -8605,14 +8662,20 @@
               ],
               "chocolate_pudding_yaw_delta_deg": 0,
               "fixed_right_region_xyz": [
-                0.15,
-                0.1,
+                0.14,
+                0.16,
                 0.41
               ],
               "nominal_mug_carry_bottom_above_table_m": 0.12,
               "plate_1_xy": [
                 0.115,
                 0.0
+              ],
+              "plate_right_region_ranges": [
+                0.02,
+                0.05,
+                0.26,
+                0.27
               ],
               "porcelain_mug_xy": [
                 -0.28,
@@ -8719,7 +8782,7 @@
             "artifact_sha256": {
               "initial_state.npy": "4eaa4705916cb13ce7bb18db7496a3069c980a590a2116e7126dbb2d6aca5f4d",
               "obstacle_asset.json": "4833459028f77bd89c6a591ff61b3d24f88ac86d41ff61947eea7de67e11aa88",
-              "task.bddl": "5b4b1022d778e6e47860910e402dd4f315a6d1b32b339db388bdb0e54e750db0"
+              "task.bddl": "08d66ab698e646375aeb7f2cf53f6834d11dcff2ec3919903ba06a4f627aa825"
             },
             "initial_observation_sha256": "446b26b59a82911c82521b0b727ea31c1408e283a994165d00584b357f728f13"
           }

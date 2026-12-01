@@ -25,7 +25,7 @@ A minimal integration looks like this (`policy` is supplied by your model):
 
 ```python
 import numpy as np
-from libero10_collision import load_episode, SceneCollisionMonitor
+from libero10_collision import load_episode, SceneCollisionMonitor, summarize_suite
 
 policy_keys = (
     "agentview_image", "robot0_eye_in_hand_image",
@@ -53,9 +53,12 @@ def evaluate_episode(policy, task, episode_id, horizon):
 ```
 
 Use a positive `horizon` and reset the policy's internal state between episodes.
-Evaluate all ten episodes for every task. Aggregate native task success,
-collision freedom, and their conjunction over the 100 episodes, and include
-per-task rates. A neutral smoke test is an installation check, not a policy
+Evaluate all ten episodes for every task and pass the 100 episode records to
+`summarize_suite(records)`. Report per-task and suite-total LIBERO success rate,
+successful-episode efficiency (`model_calls` and `control_time_s` when
+applicable), **total added-obstacle collision count**, and **total scene
+collision count** (summed across all episodes in each task/suite, independent of
+task success). A neutral smoke test is an installation check, not a policy
 baseline or task demonstration.
 
 The loader verifies each input hash, restores `initial_state.npy`, and executes
@@ -65,68 +68,75 @@ regions construct the model; the saved state fixes the layout.
 
 ## Collision metric and validation scope
 
-Use **`SceneCollisionMonitor`** for the current `scene-contact-v1` benchmark
-metric. Report native task success and scene collision freedom separately:
+Use **`SceneCollisionMonitor`** and **`summarize_suite`** for the current
+`scene-contact-v2` benchmark metric. Task success and collision counts are
+evaluated and reported independently:
 
 | Result | Meaning |
 |---|---|
-| `raw_goal_success` | Original LIBERO task predicates are satisfied |
-| `scene_collision_free` | No forbidden cross-object scene contact occurred during monitoring |
-| `added_obstacle_collision_free` | No forbidden contact involving the added obstacle under these scene-contact rules |
-| `colliding_pairs` / `onset_events` | Involved owners/geometries, contact counts, penetration and first-contact locations |
-| `allowed_contacts_by_reason` | Counts of normal task contacts, separated from collisions |
+| `raw_goal_success` | Calibrated LIBERO task predicates are satisfied |
+| `added_obstacle_collision_count` | Distinct `>= 2 mm` collision events involving `collision_obstacle_1` |
+| `scene_collision_count` | Distinct `>= 2 mm` forbidden cross-object scene collision events (including added-obstacle collisions) |
+| `colliding_pairs` / `onset_events` | Involved owners/geometries, contact counts, penetration and first-collision locations |
+| `allowed_contacts_by_reason` | Counts of normal exempted task contacts, separated from collisions |
 
-For collision-free task success, require both `raw_goal_success` and
-`scene_collision_free`. The monitor includes original objects, other targets,
-distractors, destinations, fixtures, robot links and the environment. Two targets
-touching each other count even if both are already inside the correct basket.
-A target remains tracked after release. Any forbidden contact keeps the episode's
-collision-free result false even after the objects separate.
+Suite-level evaluation sums `added_obstacle_collision_count` and
+`scene_collision_count` over all ten episodes of each task and over all 100
+episodes of the suite, regardless of whether an episode achieved
+`raw_goal_success`. Only contacts whose simulated penetration reaches at least
+**2 mm (`collision_penetration_threshold_m=0.002`)** count as collisions;
+sub-2 mm grazes are recorded diagnostically in
+`subthreshold_contact_samples_by_phase` without creating collision events.
 
-The following narrow exceptions allow normal task execution:
+The following normal task contacts are exempted from collisions:
 
-- **Table support:** a movable object contacts the measured main tabletop's top
-  face with an upward normal. Table sides/underside and robot-table contacts
-  remain forbidden.
-- **Grasp:** original finger/fingerpad collision geoms contact a goal-designated
-  manipulation target. Palm/arm contacts and finger contacts with distractors or
-  the added obstacle remain forbidden.
-- **Fixture operation:** fingers contact the task's explicit drawer/microwave
-  handle or stove-knob geoms. Other fixture surfaces remain forbidden.
-- **Goal placement:** the correct target contacts the explicit upper support
-  surface of its designated destination, within the goal region's horizontal
-  footprint where applicable. Plates include their actual sloped support facets.
-  Wrong destinations, container walls/dividers and other objects remain forbidden.
+- **Table support (`tabletop_support`):** a movable object contacts the measured
+  main tabletop's top face with an upward normal within `2 mm` penetration. Table
+  sides/underside and robot-table contacts (`>= 2 mm`) remain forbidden.
+- **Grasp (`target_finger_grasp`):** original finger/fingerpad collision geoms
+  contact a goal-designated manipulation target (soft grasp/release pad
+  compression is exempted). Palm/arm contacts (`>= 2 mm`) and finger contacts
+  with distractors or the added obstacle (`>= 2 mm`) remain forbidden.
+- **Target–target contact (`target_object_contact`):** goal-designated
+  manipulation targets contact or stack against each other (e.g. two items
+  placed into the same basket). Contacts with distractors or the added obstacle
+  (`>= 2 mm`) remain forbidden.
+- **Fixture operation (`fixture_finger_interaction`):** fingers contact the
+  task's explicit drawer/microwave handle or stove-knob geoms within `2 mm`
+  penetration. Other fixture surfaces remain forbidden.
+- **Goal placement (`goal_destination_support`):** the correct target contacts
+  the explicit upper support surface of its designated destination within `2 mm`
+  penetration and within the goal region's horizontal footprint where
+  applicable. Plates include their actual sloped support facets. Wrong
+  destinations and container walls/dividers (`>= 2 mm`) remain forbidden.
 
 Finger–target permission describes a geometric contact category; it does not
 infer policy intent or prove a stable grasp.
 
-Allowed contacts must have no more than **1 mm simulated penetration** by default
-(`intended_contact_tolerance_m=0.001`). Upward support uses a 35-degree normal
-limit and a contact-point/top-face check. Active contact retains the convention
-`contact.dist <= contact.includemargin`; there is no debounce that hides short
-contacts. The hook inspects every physics substep, with optional endpoint samples.
-This is a contact metric, not a force/impact severity test: a shallow contact on an
-allowed support surface is allowed regardless of impact speed.
+Support and handle exceptions use a **2 mm simulated penetration** tolerance by
+default (`intended_contact_tolerance_m=0.002`), matching
+`collision_penetration_threshold_m=0.002`. Upward support uses a 35-degree normal
+limit and a contact-point/top-face check. The hook inspects every physics
+substep, with optional endpoint samples, without temporal debounce.
 
 Same-owner contacts are excluded, including robot self-contact and internal
-mechanics within one fixture. This metric does not certify general robot safety
-or strict terminal placement. Normal task contacts are classified geometrically;
+mechanics within one fixture. Normal task contacts are classified geometrically;
 native goal success alone never exempts an entire target–fixture pair.
 
 `AddedObstacleCollisionMonitor` remains available with its unchanged
 `added-obstacle-contact-v1` behavior for historical comparisons. New and old
-metrics must be labeled with their versions: the new obstacle subset applies the
-stricter support/tolerance rules and is not identical to the legacy metric in all
-cases. Existing evaluation loops must instantiate `SceneCollisionMonitor` to use
-the expanded check.
+metrics must be labeled with their versions (`scene-contact-v2` vs
+`scene-contact-v1` / `added-obstacle-contact-v1`).
 
 The frozen suites previously passed scene, scaling, reachability and individual
 physical grasp/fixture checks: 160 grasp/lifts and 30 fixture actions. Physical
 probes started at initialized pregrasp/precontact; initial approaches were
 checked separately. **Full placement, sequential task completion and policy
-success remain untested.** Native LIBERO goal predicates are unchanged; they do
-not constitute a stricter terminal-placement evaluator.
+success remain untested.** Goal predicates follow LIBERO with two plate-task
+calibrations applied by `load_episode` / `make_env`: plate-placement goals
+(`On <obj> <plate>`, e.g. `t04` and `t06`) use a 5 cm (`0.05 m`) horizontal
+center-distance threshold (requiring physical plate contact and `z_plate <= z_obj`),
+and `t06`'s `living_room_table_plate_right_region` spans `(0.02, 0.05, 0.26, 0.27)`.
 
 LIBERO-derived task definitions and source state data retain the upstream
 license notice in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

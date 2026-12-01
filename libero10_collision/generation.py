@@ -160,6 +160,12 @@ def _augment_bddl(source, spec, asset, original):
             text, count=1, flags=re.S)
         if count != 1:
             raise ValueError(f'Missing fixture initialization region: {region}')
+    for region, ranges_str in spec.get('region_overrides', {}).items():
+        pattern = r'(\(' + re.escape(region) + r'.*?\(:ranges\s*\(\s*)\([^)]*\)'
+        text, count = re.subn(pattern, lambda match, r=ranges_str: match.group(1) + f'({r})',
+                              text, count=1, flags=re.S)
+        if count != 1:
+            raise ValueError(f'Missing region override target: {region}')
     text = text.replace('(:objects', f'(:objects\n    {OBSTACLE} - {asset["category"]}', 1)
     fact = f'(On {OBSTACLE} {workspace}_collision_bootstrap_region)'
     insertion = spec['init_insertion']

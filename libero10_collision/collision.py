@@ -1,16 +1,24 @@
-"""Evaluator-only collision metrics for Libero10-Collision.
+"""Evaluator-only collision metrics and suite aggregation for Libero10-Collision.
 
-SceneCollisionMonitor checks inter-object scene contacts with narrow task-contact
-exceptions. AddedObstacleCollisionMonitor retains the original obstacle-only v1
-metric. Both report native LIBERO goal success separately from collision freedom.
+SceneCollisionMonitor (scene-contact-v2) counts cross-object collisions whose
+penetration reaches at least 2 mm (0.002 m), exempting shallow tabletop support,
+finger grasps on manipulation targets, contacts among manipulation targets,
+declared fixture-handle operation, and upward support on the correct destination
+surface. AddedObstacleCollisionMonitor retains the legacy obstacle-only v1
+metric. Suite aggregation sums added-obstacle and scene collision counts across
+all episodes per task and suite, decoupled from task success rate.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from copy import deepcopy
 import math
+from numbers import Integral, Real
+import statistics
 
 OBSTACLE_NAME = 'collision_obstacle_1'
 METRIC_VERSION = 'added-obstacle-contact-v1'
+DEFAULT_COLLISION_PENETRATION_THRESHOLD_M = 0.002
 SUPPORT_COS = math.cos(math.radians(35.0))
 
 
@@ -213,19 +221,28 @@ class AddedObstacleCollisionMonitor:
         return {'raw_goal_success': raw_goal_success, **self.snapshot()}
 
 
-SCENE_METRIC_VERSION = 'scene-contact-v1'
+SCENE_METRIC_VERSION = 'scene-contact-v2'
 
 
 class SceneCollisionMonitor(AddedObstacleCollisionMonitor):
-    """Monitor inter-object scene contacts with explicit task-contact exceptions.
+    """Monitor inter-object scene collisions (>= 2 mm penetration) with task-contact exceptions.
 
-    All cross-owner contacts are forbidden unless they are shallow tabletop
-    support, intended finger grasps, declared fixture-handle interaction, or
-    upward support on the correct destination surface within its goal footprint.
+    Cross-owner contacts count as collisions only when simulated penetration
+    reaches ``collision_penetration_threshold_m`` (default 2 mm / 0.002 m) and
+    the contact is not exempted as:
+      - shallow tabletop support (``tabletop_support``),
+      - original gripper fingers grasping/releasing a manipulation target
+        (``target_finger_grasp``),
+      - manipulation targets touching/stacking on each other
+        (``target_object_contact``),
+      - declared fixture-handle / stove-knob finger operation
+        (``fixture_finger_interaction``), or
+      - upward support on the correct destination floor surface within its goal
+        footprint (``goal_destination_support``).
+
     Original objects remain tracked after release. Same-owner contacts, including
     robot self-contact and internal fixture mechanics, are outside this metric.
-    Geometry rules cover the frozen LIBERO-10 scenes; unsupported destinations
-    fail closed. No native success predicate grants a blanket contact exemption.
+    Collision counts are reported independently of native task success.
     """
 
     _DESTINATION_FLOORS = {
@@ -243,12 +260,22 @@ class SceneCollisionMonitor(AddedObstacleCollisionMonitor):
         'flat_stove_1': tuple(f'flat_stove_1_g{i}' for i in range(5, 23)),
     }
 
-    def __init__(self, env, *, intended_contact_tolerance_m=0.001):
+    def __init__(
+        self,
+        env,
+        *,
+        collision_penetration_threshold_m=DEFAULT_COLLISION_PENETRATION_THRESHOLD_M,
+        intended_contact_tolerance_m=DEFAULT_COLLISION_PENETRATION_THRESHOLD_M,
+    ):
+        if not math.isfinite(collision_penetration_threshold_m) or collision_penetration_threshold_m < 0:
+            raise ValueError('Expected a finite nonnegative collision penetration threshold')
         if not math.isfinite(intended_contact_tolerance_m) or intended_contact_tolerance_m < 0:
             raise ValueError('Expected a finite nonnegative intended-contact penetration tolerance')
+        self.collision_penetration_threshold_m = float(collision_penetration_threshold_m)
         self.intended_contact_tolerance_m = float(intended_contact_tolerance_m)
         super().__init__(env)
         self._allowed = {}
+        self._subthreshold_contact_samples = dict.fromkeys(self.inspections, 0)
         self._ignored_same_owner = dict.fromkeys(self.inspections, 0)
         self._movables = set(self.core.objects_dict)
         self._fixtures = set(self.core.fixtures_dict)
@@ -361,26 +388,31 @@ class SceneCollisionMonitor(AddedObstacleCollisionMonitor):
 
     def _allowed_reason(self, contact, first_gid, second_gid):
         first, second = self.geometry[first_gid], self.geometry[second_gid]
-        if float(contact.dist) < -self.intended_contact_tolerance_m:
-            return None
+        within_support_tolerance = float(contact.dist) >= -self.intended_contact_tolerance_m
         # A support exception applies to movable objects, never to robot links.
-        for support_gid, supported_gid, supported in (
-            (first_gid, second_gid, second), (second_gid, first_gid, first)
-        ):
-            if support_gid in self._table_geoms and supported['owner'] in self._movables:
-                if self._on_top_face(contact, support_gid, supported_gid):
-                    return 'tabletop_support'
-        # The added obstacle gets no grasp, handle, or destination exception.
+        if within_support_tolerance:
+            for support_gid, supported_gid, supported in (
+                (first_gid, second_gid, second), (second_gid, first_gid, first)
+            ):
+                if support_gid in self._table_geoms and supported['owner'] in self._movables:
+                    if self._on_top_face(contact, support_gid, supported_gid):
+                        return 'tabletop_support'
+        # The added obstacle gets no grasp, target-target, handle, or destination exception.
         if self.obstacle_name in (first['owner'], second['owner']):
             return None
-        for finger_gid, other_gid, other in (
-            (first_gid, second_gid, second), (second_gid, first_gid, first)
-        ):
-            if finger_gid in self._finger_geoms:
-                if other['owner'] in self._grasp_targets:
-                    return 'target_finger_grasp'
-                if other_gid in self._handle_geoms:
-                    return 'fixture_finger_interaction'
+        # Soft fingerpad grasp/release compression on manipulation targets and
+        # contacts among manipulation targets (e.g. two items stacked in a basket)
+        # do not count as collisions.
+        for finger_gid, other in ((first_gid, second), (second_gid, first)):
+            if finger_gid in self._finger_geoms and other['owner'] in self._grasp_targets:
+                return 'target_finger_grasp'
+        if first['owner'] in self._grasp_targets and second['owner'] in self._grasp_targets:
+            return 'target_object_contact'
+        if not within_support_tolerance:
+            return None
+        for finger_gid, other_gid in ((first_gid, second_gid), (second_gid, first_gid)):
+            if finger_gid in self._finger_geoms and other_gid in self._handle_geoms:
+                return 'fixture_finger_interaction'
         for target_gid, support_gid, target, support in (
             (first_gid, second_gid, first, second), (second_gid, first_gid, second, first)
         ):
@@ -423,9 +455,12 @@ class SceneCollisionMonitor(AddedObstacleCollisionMonitor):
                 if reason == 'tabletop_support':
                     self.table_support_samples[phase] += 1
                 continue
+            penetration = max(0., -distance)
+            if penetration < self.collision_penetration_threshold_m:
+                self._subthreshold_contact_samples[phase] += 1
+                continue
             pair = tuple(sorted((first['owner'], second['owner'])))
             active.add(pair)
-            penetration = max(0., -distance)
             record = self._pairs.setdefault(pair, dict(
                 owners=list(pair), collision_kind=self._collision_kind(first, second),
                 physics_contact_samples=0, initial_contact_samples=0,
@@ -450,15 +485,121 @@ class SceneCollisionMonitor(AddedObstacleCollisionMonitor):
     def snapshot(self):
         result = super().snapshot()
         obstacle_pairs = [r for r in result['colliding_pairs'] if self.obstacle_name in r['owners']]
+        scene_count = len(self.events)
+        obstacle_count = sum(r['distinct_onset_events'] for r in obstacle_pairs)
         result.update(
             metric_version=SCENE_METRIC_VERSION,
             metric_scope='scene_inter_object',
-            scene_collision_free=not bool(self.events),
-            added_obstacle_collision_free=not bool(obstacle_pairs),
-            added_obstacle_distinct_onset_events=sum(r['distinct_onset_events'] for r in obstacle_pairs),
+            scene_collision_count=scene_count,
+            added_obstacle_collision_count=obstacle_count,
+            scene_collision_free=(scene_count == 0),
+            added_obstacle_collision_free=(obstacle_count == 0),
+            added_obstacle_distinct_onset_events=obstacle_count,
             allowed_contacts_by_reason=deepcopy(self._allowed),
+            subthreshold_contact_samples_by_phase=dict(self._subthreshold_contact_samples),
             ignored_same_owner_contact_samples_by_phase=dict(self._ignored_same_owner),
+            collision_penetration_threshold_m=self.collision_penetration_threshold_m,
             intended_contact_tolerance_m=self.intended_contact_tolerance_m,
             scope_exclusions=['same-owner contacts, including robot self-contact and internal fixture mechanics'],
         )
         return result
+
+
+def _nonneg_int(row, primary_key, fallback_key):
+    value = row.get(primary_key, row.get(fallback_key))
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
+        raise ValueError(f'Expected nonnegative integer collision count for {primary_key}')
+    return int(value)
+
+
+def _optional_stats(values):
+    if not values:
+        return None
+    return {
+        'count': len(values),
+        'mean': float(statistics.mean(values)),
+        'median': float(statistics.median(values)),
+        'min': float(min(values)),
+        'max': float(max(values)),
+    }
+
+
+def _aggregate_group(rows):
+    if not rows:
+        raise ValueError('Cannot summarize an empty episode list')
+    success_count = 0
+    obstacle_collisions = 0
+    scene_collisions = 0
+    succ_calls = []
+    succ_time_s = []
+    for row in rows:
+        goal = row.get('raw_goal_success')
+        if type(goal) is not bool:
+            raise TypeError('Each episode record must contain a bool raw_goal_success')
+        obstacle_collisions += _nonneg_int(
+            row, 'added_obstacle_collision_count', 'added_obstacle_distinct_onset_events'
+        )
+        scene_collisions += _nonneg_int(
+            row, 'scene_collision_count', 'distinct_onset_events'
+        )
+        if goal:
+            success_count += 1
+            calls = row.get('model_calls', row.get('calls'))
+            if calls is not None:
+                if isinstance(calls, bool) or not isinstance(calls, Real) or not math.isfinite(float(calls)) or float(calls) < 0:
+                    raise ValueError('model_calls must be a finite nonnegative number')
+                succ_calls.append(float(calls))
+            ctrl_s = row.get('control_time_s', row.get('control_s'))
+            if ctrl_s is not None:
+                if isinstance(ctrl_s, bool) or not isinstance(ctrl_s, Real) or not math.isfinite(float(ctrl_s)) or float(ctrl_s) < 0:
+                    raise ValueError('control_time_s must be a finite nonnegative number')
+                succ_time_s.append(float(ctrl_s))
+    summary = {
+        'episode_count': len(rows),
+        'success_count': success_count,
+        'success_rate': success_count / len(rows),
+        'added_obstacle_collision_count': obstacle_collisions,
+        'scene_collision_count': scene_collisions,
+    }
+    if succ_calls:
+        summary['successful_model_calls'] = _optional_stats(succ_calls)
+    if succ_time_s:
+        summary['successful_control_time_s'] = _optional_stats(succ_time_s)
+    return summary
+
+
+def summarize_suite(records):
+    """Aggregate task success and decoupled total collision counts over a suite.
+
+    Collision counts (``added_obstacle_collision_count`` and
+    ``scene_collision_count``) are summed across *all* evaluated episodes in each
+    task and across the suite, independent of ``raw_goal_success``. Efficiency
+    metrics (``model_calls`` and ``control_time_s``), when supplied on episode
+    records, are summarized over successful episodes only.
+    """
+    rows = list(records)
+    if not rows:
+        raise ValueError('Expected at least one episode result record')
+    for row in rows:
+        if not isinstance(row, dict):
+            raise TypeError('Each episode record must be a dict')
+    has_task = ['task' in row and row['task'] is not None for row in rows]
+    if any(has_task) and not all(has_task):
+        raise ValueError('Either all records or no records must specify task')
+    by_task = defaultdict(list)
+    if all(has_task):
+        for row in rows:
+            task = row['task']
+            if not isinstance(task, str) or not task:
+                raise ValueError('Optional task key must be a nonempty string')
+            by_task[task].append(row)
+    result = {
+        'metric_version': SCENE_METRIC_VERSION,
+        'collision_independent_of_success': True,
+        'suite': _aggregate_group(rows),
+    }
+    if by_task:
+        result['per_task'] = {
+            task: _aggregate_group(task_rows) for task, task_rows in sorted(by_task.items())
+        }
+    return result

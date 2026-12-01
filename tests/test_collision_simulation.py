@@ -25,7 +25,7 @@ def pair_present(result, first, second):
     return any(set(row["owners"]) == {first, second} for row in result["colliding_pairs"])
 
 
-def test_original_targets_count_as_collision_and_onsets_are_cumulative():
+def test_target_pair_exempted_while_distractor_and_obstacle_collisions_accumulate():
     with load_episode("t00", 0, render_size=128) as (env, _, _):
         first, second = "alphabet_soup_1", "tomato_sauce_1"
         put(env, first, [.28, -.30, .75])
@@ -35,40 +35,59 @@ def test_original_targets_count_as_collision_and_onsets_are_cumulative():
         with AddedObstacleCollisionMonitor(env) as legacy:
             assert legacy.result(raw_goal_success=False)["added_obstacle_collision_free"]
         assert env.sim.step == previous
+        # Under scene-contact-v2, two manipulation targets touching each other are exempted.
+        with SceneCollisionMonitor(env) as target_pair_monitor:
+            tp_result = target_pair_monitor.result(raw_goal_success=False)
+            assert tp_result["metric_version"] == "scene-contact-v2"
+            assert tp_result["scene_collision_free"]
+            assert tp_result["scene_collision_count"] == 0
+            assert tp_result["added_obstacle_collision_count"] == 0
+            assert tp_result["allowed_contacts_by_reason"]["target_object_contact"]["initial"] >= 1
+        assert env.sim.step == previous
+
+        # Move second target clear, then overlap first target with a distractor (>= 2 mm).
+        put(env, second, [.45, -.30, .75])
+        distractor = "cream_cheese_1"
+        put(env, distractor, [.285, -.30, .75])
+        env.sim.forward()
         with SceneCollisionMonitor(env) as monitor:
             result = monitor.result(raw_goal_success=False)
-            assert result["metric_version"] == "scene-contact-v1"
+            assert result["metric_version"] == "scene-contact-v2"
             assert not result["scene_collision_free"]
+            assert result["scene_collision_count"] == 1
+            assert result["added_obstacle_collision_count"] == 0
             assert result["added_obstacle_collision_free"]
-            assert pair_present(result, first, second)
-            initial_events = result["distinct_onset_events"]
+            assert pair_present(result, first, distractor)
             for _ in range(3):
                 monitor.sample_endpoint()
             repeated = monitor.result(raw_goal_success=False)
-            assert repeated["distinct_onset_events"] == initial_events
+            assert repeated["scene_collision_count"] == 1
             repeated["colliding_pairs"].clear()
             assert monitor.snapshot()["colliding_pairs"]
-            put(env, second, [.45, -.30, .75])
+            put(env, distractor, [.45, .10, .75])
             monitor.sample_endpoint()
-            assert not monitor.result(raw_goal_success=False)["scene_collision_free"]
-            put(env, second, [.295, -.30, .75])
+            assert monitor.result(raw_goal_success=False)["scene_collision_count"] == 1
+            put(env, distractor, [.285, -.30, .75])
             monitor.sample_endpoint()
-            assert monitor.result(raw_goal_success=False)["distinct_onset_events"] == initial_events + 1
+            assert monitor.result(raw_goal_success=False)["scene_collision_count"] == 2
         assert env.sim.step == previous
         with pytest.raises(RuntimeError):
             monitor.attach()
 
 
-def test_original_target_distractor_collision_is_counted():
+def test_added_obstacle_deep_collision_counts_in_both_obstacle_and_scene():
     with load_episode("t00", 0, render_size=128) as (env, _, _):
-        first, second = "alphabet_soup_1", "cream_cheese_1"
-        put(env, first, [.28, -.30, .75])
-        put(env, second, [.285, -.30, .75])
+        target = "alphabet_soup_1"
+        put(env, target, [.28, -.30, .75])
+        put(env, "collision_obstacle_1", [.285, -.30, .75])
         env.sim.forward()
         with SceneCollisionMonitor(env) as monitor:
             result = monitor.result(raw_goal_success=False)
+        assert not result["added_obstacle_collision_free"]
         assert not result["scene_collision_free"]
-        assert pair_present(result, first, second)
+        assert result["added_obstacle_collision_count"] == 1
+        assert result["scene_collision_count"] == 1
+        assert pair_present(result, target, "collision_obstacle_1")
 
 
 def test_monitor_preserves_dynamics_observations_and_solver_warmstart():

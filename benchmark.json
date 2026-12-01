@@ -6,25 +6,35 @@
     "allowed_contact_categories": [
       "tabletop_support",
       "target_finger_grasp",
+      "target_object_contact",
       "fixture_finger_interaction",
       "goal_destination_support"
     ],
-    "collision_free_task_success": "raw_goal_success AND scene_collision_free",
-    "intended_contact_tolerance_m": 0.001,
+    "collision_aggregation": "sum_episode_collision_counts_independent_of_task_success",
+    "collision_penetration_threshold_m": 0.002,
+    "intended_contact_tolerance_m": 0.002,
     "legacy_monitor": "AddedObstacleCollisionMonitor",
     "legacy_version": "added-obstacle-contact-v1",
     "monitor": "SceneCollisionMonitor",
+    "plate_ontop_center_radius_m": 0.05,
+    "t06_plate_right_region_ranges": [
+      0.02,
+      0.05,
+      0.26,
+      0.27
+    ],
     "report_separately": [
       "raw_goal_success",
-      "scene_collision_free",
-      "added_obstacle_collision_free"
+      "added_obstacle_collision_count",
+      "scene_collision_count"
     ],
     "scope": "scene_inter_object",
     "scope_exclusions": [
       "same-owner contacts, including robot self-contact and internal fixture mechanics"
     ],
+    "suite_aggregator": "summarize_suite",
     "support_normal_limit_degrees": 35,
-    "version": "scene-contact-v1"
+    "version": "scene-contact-v2"
   },
   "name": "Libero10-Collision",
   "protocol": "GENERATION_PROTOCOL.md",
@@ -392,5 +402,5 @@
     }
   ],
   "validation_scope": "Frozen scenes with authoring-time individual grasp/lift and fixture-actuation checks. Full placement, sequential task completion and policy success remain untested.",
-  "version": "1.2.0"
+  "version": "1.0.0"
 }

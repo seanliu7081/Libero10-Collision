@@ -17,6 +17,7 @@ import tempfile
 import numpy as np
 
 HOLD = [0., 0., 0., 0., 0., 0., -1.]
+PLATE_ONTOP_RADIUS_M = 0.05
 _CONFIG = None
 
 
@@ -107,9 +108,42 @@ def setup():
     return root
 
 
+def _install_plate_ontop_rule():
+    """Evaluate plate placements (`On <obj> <plate>`) with a 5 cm horizontal center radius."""
+    from libero.libero.envs.object_states.base_object_states import ObjectState
+    if getattr(ObjectState.check_ontop, '_libero10_plate_radius_m', None) == PLATE_ONTOP_RADIUS_M:
+        return
+
+    def check_ontop(self, other):
+        this_object = self.env.get_object(self.object_name)
+        this_object_position = self.env.sim.data.body_xpos[
+            self.env.obj_body_id[self.object_name]
+        ]
+        other_object_position = self.env.sim.data.body_xpos[
+            self.env.obj_body_id[other.object_name]
+        ]
+        is_plate = (
+            getattr(this_object, 'category_name', '') == 'plate'
+            or self.object_name.startswith('plate')
+        )
+        radius = PLATE_ONTOP_RADIUS_M if is_plate else 0.03
+        return bool(
+            (this_object_position[2] <= other_object_position[2])
+            and self.check_contact(other)
+            and (
+                np.linalg.norm(this_object_position[:2] - other_object_position[:2])
+                < radius
+            )
+        )
+
+    check_ontop._libero10_plate_radius_m = PLATE_ONTOP_RADIUS_M
+    ObjectState.check_ontop = check_ontop
+
+
 def make_env(bddl, seed=7, render_size=512):
     setup()
     from libero.libero.envs import OffScreenRenderEnv
+    _install_plate_ontop_rule()
     asset_config = Path(bddl).parent / 'obstacle_asset.json'
     if asset_config.exists():
         from .assets import register_scaled_asset

@@ -80,7 +80,7 @@ Generation refuses an existing output directory.
 ## Python interface
 
 ```python
-from libero10_collision import load_episode, SceneCollisionMonitor
+from libero10_collision import load_episode, SceneCollisionMonitor, summarize_suite
 
 with load_episode("t00", 0) as (env, observation, episode):
     with SceneCollisionMonitor(env) as collisions:
@@ -88,7 +88,8 @@ with load_episode("t00", 0) as (env, observation, episode):
         observation, reward, done, info = env.step([0, 0, 0, 0, 0, 0, -1])
         collisions.sample_endpoint()
         result = collisions.result(raw_goal_success=bool(env.check_success()))
-    print(result)
+    result["task"] = "t00"
+    print(summarize_suite([result]))
 ```
 
 The loader returns the policy-ready start after the prescribed ten settling
@@ -96,14 +97,17 @@ controls; do not reset again. Policy inputs are RGB, robot proprioception and
 original language only. Raw observations also contain privileged object states;
 use the whitelist in the [policy integration guide](docs/EVALUATION.md).
 
-Report **native task success**, **scene collision freedom**, and their
-conjunction separately. `SceneCollisionMonitor` checks original objects, targets,
-distractors, destinations, fixtures, robot links, the environment and the added
-obstacle at every physics substep. Narrow geometric exceptions permit intended
-table support, finger grasps, fixture operation and correct destination support.
-Target–target contacts count, including after release. See the
+Report **native task success** (`raw_goal_success`) separately from **total
+added-obstacle collision count** (`added_obstacle_collision_count`) and **total
+scene collision count** (`scene_collision_count`), summed across all episodes in
+each task and across the full suite independently of task success. Under
+`scene-contact-v2`, a cross-object contact counts as a collision only when
+simulated penetration reaches at least **2 mm (`0.002 m`)**, while exempting
+tabletop support, finger grasps on manipulation targets, contacts among
+manipulation targets, declared fixture-handle operation, and upward destination
+floor support. See the
 [complete metric definition](docs/EVALUATION.md#collision-metric-and-validation-scope)
-for tolerances and exclusions; the metric version is `scene-contact-v1`.
+for tolerances and exclusions; the metric version is `scene-contact-v2`.
 
 ## Data and reproducibility
 

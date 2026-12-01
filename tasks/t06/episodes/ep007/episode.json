@@ -2,7 +2,7 @@
   "artifact_sha256": {
     "initial_state.npy": "3f1666603a04959ef8460ec7d81683149aacbe824bb7cbe5d8809a95aa8805d5",
     "obstacle_asset.json": "c1d9e9ea7565ac04325faffd047128c41f1648d77c4046ed7e9a9aa63dbf49ba",
-    "task.bddl": "aa1ac5f5ac460e73025f7c2eaea2b73cbed286d51ed36602b46cbe12d1086e40"
+    "task.bddl": "88563b1e8a1a22ab9e6583d41d7fb28022a11a312228145a2b5c6fdf098678d8"
   },
   "benchmark": "Libero10-Collision",
   "checks_passed": true,
@@ -17,14 +17,20 @@
     ],
     "chocolate_pudding_yaw_delta_deg": 0,
     "fixed_right_region_xyz": [
-      0.15,
-      0.1,
+      0.14,
+      0.16,
       0.41
     ],
     "nominal_mug_carry_bottom_above_table_m": 0.12,
     "plate_1_xy": [
       0.115,
       0.0
+    ],
+    "plate_right_region_ranges": [
+      0.02,
+      0.05,
+      0.26,
+      0.27
     ],
     "porcelain_mug_xy": [
       -0.29,

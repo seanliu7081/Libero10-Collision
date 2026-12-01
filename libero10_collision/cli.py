@@ -96,6 +96,8 @@ def _validate(args):
                             monitor.sample_endpoint()
                         contact = monitor.result(raw_goal_success=bool(env.check_success()))
                     record['scene_collision_free'] = contact['scene_collision_free']
+                    record['scene_collision_count'] = contact['scene_collision_count']
+                    record['added_obstacle_collision_count'] = contact['added_obstacle_collision_count']
                     record['physics_steps'] = contact['physics_steps']
                     if not contact['scene_collision_free'] or contact['raw_goal_success']:
                         record['collision_result'] = contact
@@ -142,7 +144,7 @@ def _smoke(args):
 
 def build_parser():
     parser = argparse.ArgumentParser(prog='libero10-collision', description=__doc__)
-    parser.add_argument('--version', action='version', version='%(prog)s 1.2.0')
+    parser.add_argument('--version', action='version', version='%(prog)s 1.0.0')
     sub = parser.add_subparsers(dest='command', required=True)
     listing = sub.add_parser('list', help='List the tasks in the bundled or selected dataset')
     listing.add_argument('--data-root')

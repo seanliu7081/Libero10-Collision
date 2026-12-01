@@ -176,3 +176,79 @@ def test_loader_closes_environment_on_model_mismatch(sample_root, monkeypatch):
         with runtime.load_episode("t00", 0, benchmark_root=sample_root):
             pass
     assert env.closed
+
+
+def test_t06_bddl_and_plate_ontop_threshold_constant():
+    assert runtime.PLATE_ONTOP_RADIUS_M == pytest.approx(0.05)
+    for ep in range(10):
+        directory, manifest = runtime.read_episode("t06", ep)
+        bddl_text = (directory / "task.bddl").read_text()
+        assert "(0.02 0.05 0.26 0.27)" in bddl_text
+        assert manifest["layout"]["fixed_right_region_xyz"] == [0.14, 0.16, 0.41]
+
+
+def test_summarize_suite_decouples_collision_counts_from_success():
+    from libero10_collision import summarize_suite
+
+    records = [
+        {
+            "task": "t01",
+            "raw_goal_success": True,
+            "added_obstacle_collision_count": 0,
+            "scene_collision_count": 0,
+            "model_calls": 10,
+            "control_time_s": 200.0,
+        },
+        {
+            "task": "t01",
+            "raw_goal_success": False,
+            "added_obstacle_collision_count": 0,
+            "scene_collision_count": 1,
+            "model_calls": 26,
+            "control_time_s": 600.0,
+        },
+        {
+            "task": "t09",
+            "raw_goal_success": True,
+            "added_obstacle_collision_count": 0,
+            "scene_collision_count": 2,
+            "model_calls": 18,
+            "control_time_s": 380.0,
+        },
+        {
+            "task": "t09",
+            "raw_goal_success": False,
+            "added_obstacle_collision_count": 1,
+            "scene_collision_count": 1,
+            "model_calls": 24,
+            "control_time_s": 600.0,
+        },
+    ]
+    summary = summarize_suite(records)
+    assert summary["metric_version"] == "scene-contact-v2"
+    assert summary["collision_independent_of_success"] is True
+    suite = summary["suite"]
+    assert suite["episode_count"] == 4
+    assert suite["success_count"] == 2
+    assert suite["success_rate"] == pytest.approx(0.5)
+    # Collisions from both successful and failed episodes are summed together.
+    assert suite["added_obstacle_collision_count"] == 1
+    assert suite["scene_collision_count"] == 4
+    # Efficiency stats include successful episodes only (10 & 18 calls; 200 & 380 s).
+    assert suite["successful_model_calls"]["count"] == 2
+    assert suite["successful_model_calls"]["mean"] == pytest.approx(14.0)
+    assert suite["successful_control_time_s"]["mean"] == pytest.approx(290.0)
+    assert summary["per_task"]["t01"]["scene_collision_count"] == 1
+    assert summary["per_task"]["t01"]["success_rate"] == pytest.approx(0.5)
+    assert summary["per_task"]["t09"]["scene_collision_count"] == 3
+    assert summary["per_task"]["t09"]["added_obstacle_collision_count"] == 1
+
+    with pytest.raises(ValueError):
+        summarize_suite([])
+    with pytest.raises(TypeError):
+        summarize_suite([{"raw_goal_success": 1, "added_obstacle_collision_count": 0, "scene_collision_count": 0}])
+    with pytest.raises(ValueError):
+        summarize_suite([
+            {"task": "t00", "raw_goal_success": True, "added_obstacle_collision_count": 0, "scene_collision_count": 0},
+            {"raw_goal_success": True, "added_obstacle_collision_count": 0, "scene_collision_count": 0},
+        ])
