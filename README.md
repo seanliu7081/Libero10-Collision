@@ -97,17 +97,23 @@ controls; do not reset again. Policy inputs are RGB, robot proprioception and
 original language only. Raw observations also contain privileged object states;
 use the whitelist in the [policy integration guide](docs/EVALUATION.md).
 
-Report **native task success** (`raw_goal_success`) separately from **total
-added-obstacle collision count** (`added_obstacle_collision_count`) and **total
-scene collision count** (`scene_collision_count`), summed across all episodes in
-each task and across the full suite independently of task success. Under
-`scene-contact-v2`, a cross-object contact counts as a collision only when
-simulated penetration reaches at least **2 mm (`0.002 m`)**, while exempting
-tabletop support, finger grasps on manipulation targets, contacts among
-manipulation targets, declared fixture-handle operation, and upward destination
-floor support. See the
-[complete metric definition](docs/EVALUATION.md#collision-metric-and-validation-scope)
-for tolerances and exclusions; the metric version is `scene-contact-v2`.
+Report **native task success** (`raw_goal_success`), **collision-free success**
+(`collision_free_success`), **episode-level collision rates**
+(`scene_collision_episode_rate`, `added_obstacle_collision_episode_rate`), and
+**physical collision severity** (`max_forbidden_force_n`,
+`obstacle_max_displacement_m`). Under `scene-contact-v3`, geometry-level
+functional task contacts—tabletop support, compliant fingertip-only tabletop
+contact, finger grasps on manipulation targets, co-destination target–target
+contact, target contact with its own assigned destination cavity/support
+(including enclosed cavity walls and ceilings), benign gripper contact with an
+undisturbed open/drawer target container, and finger/hand manipulation of
+declared handles, knobs, and movable door/drawer panels—are exempted. All other
+cross-object contacts count as collisions when contact normal force reaches at
+least **1.0 N** (`force_threshold_n=1.0`), or when the added obstacle or any
+distractor is displaced horizontally past **2 mm** (`0.002 m`) or rotated past
+**2°**, or when a movable container is shoved past **20 mm** or tilted past
+**5°**. See the [complete metric definition](docs/EVALUATION.md#collision-metric-and-validation-scope)
+for full details; the metric version is `scene-contact-v3`.
 
 ## Data and reproducibility
 

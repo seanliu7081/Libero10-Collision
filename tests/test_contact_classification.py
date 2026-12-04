@@ -1,8 +1,10 @@
 """Controlled contacts against the real compiled scene geometry.
 
-Unlike physical integration probes, these tests inject a single contact record
-to exercise boundary conditions for the scene-contact-v2 exceptions and 2 mm
-collision penetration threshold.
+Exercises the scene-contact-v3 geometric whitelist (tabletop support, compliant
+fingertip tabletop contact, target finger grasp, co-destination target-target
+contact, assigned destination cavity/ceiling/support, benign container gripper
+insertion, and handle/door/drawer-panel manipulation) and the 1.0 N normal-force
+boundary.
 """
 
 from types import SimpleNamespace
@@ -17,14 +19,15 @@ pytestmark = pytest.mark.simulation
 
 
 def assert_classification(env, first, second, *, allowed, reason=None,
-                          subthreshold=False, distance=None, margin=0.,
-                          normal=(0, 0, 1), point=None):
-    if distance is None:
-        distance = -.001 if allowed else -.0025
+                          subthreshold=False, distance=-.001, margin=0.,
+                          normal_force_n=None, normal=(0, 0, 1), point=None):
+    if normal_force_n is None:
+        normal_force_n = 0.5 if subthreshold else 5.0
     model, data = env.sim.model, env.sim.data
     ids = [model.geom_name2id(g) if isinstance(g, str) else g for g in (first, second)]
     contact = SimpleNamespace(geom1=ids[0], geom2=ids[1], dist=distance,
-                              includemargin=margin, frame=np.r_[normal, [0.] * 6],
+                              includemargin=margin, normal_force_n=normal_force_n,
+                              frame=np.r_[normal, [0.] * 6],
                               pos=np.array(point if point is not None else [0., 0., 0.]))
 
     class DataProxy:
@@ -39,6 +42,7 @@ def assert_classification(env, first, second, *, allowed, reason=None,
     monitor.sim = SimpleNamespace(model=model, data=proxy_data, step=lambda: None)
     with monitor:
         result = monitor.result(raw_goal_success=False)
+    assert result["metric_version"] == "scene-contact-v3"
     assert result["scene_collision_free"] is allowed
     assert result["scene_collision_count"] == (0 if allowed else 1)
     if reason is not None:
@@ -58,12 +62,13 @@ def top_point(env, geom):
     return env.sim.data.geom_xpos[gid] + rotation[:, axis] * env.sim.model.geom_size[gid, axis] * sign
 
 
-def test_table_finger_target_pair_and_2mm_penetration_boundaries():
+def test_table_fingertip_grasp_container_and_force_boundaries():
     with load_episode("t00", 0, render_size=128) as (env, _, _):
         monitor = SceneCollisionMonitor(env)
         finger = next(iter(monitor._finger_geoms))
+        hand = next(iter(monitor._hand_geoms))
         arm = next(g for g, item in monitor.geometry.items()
-                   if item["owner"] == "robot" and g not in monitor._finger_geoms)
+                   if item["owner"] == "robot" and g not in monitor._finger_geoms and g not in monitor._hand_geoms)
         target = "alphabet_soup_1_g1"
         second_target = "tomato_sauce_1_g1"
         distractor = "cream_cheese_1_g1"
@@ -71,46 +76,53 @@ def test_table_finger_target_pair_and_2mm_penetration_boundaries():
                         if item["owner"] == "collision_obstacle_1")
         table = next(iter(monitor._table_geoms))
         top = top_point(env, table)
+
+        # Tabletop support for movable objects, and fingertip-only tabletop touch (never hand or arm).
         assert_classification(env, table, target, allowed=True, reason="tabletop_support", point=top)
         assert_classification(env, target, table, allowed=True, reason="tabletop_support",
                               point=top, normal=(0, 0, -1))
-        assert_classification(env, table, target, allowed=False, point=top, normal=(1, 0, 0))
-        assert_classification(env, table, target, allowed=False, point=top - [0, 0, .1])
-        assert_classification(env, table, target, allowed=True, reason="tabletop_support",
-                              point=top, distance=-.0019)
-        assert_classification(env, table, target, allowed=False, point=top, distance=-.0021)
-        # Soft fingerpad compression on a manipulation target and target-target
-        # contact are exempted even above 2 mm.
-        assert_classification(env, finger, target, allowed=True, reason="target_finger_grasp", distance=-.004)
+        assert_classification(env, table, finger, allowed=True, reason="fingertip_table_contact", point=top)
+        assert_classification(env, table, hand, allowed=False, point=top, normal_force_n=5.0)
+        assert_classification(env, table, arm, allowed=False, point=top, normal_force_n=5.0)
+        assert_classification(env, table, target, allowed=False, point=top, normal=(1, 0, 0), normal_force_n=5.0)
+
+        # Finger grasp on target and co-destination target-target contact are allowed; hand/arm on target is forbidden.
+        assert_classification(env, finger, target, allowed=True, reason="target_finger_grasp", normal_force_n=25.0)
+        assert_classification(env, hand, target, allowed=False, normal_force_n=5.0)
+        assert_classification(env, arm, target, allowed=False, normal_force_n=5.0)
         assert_classification(env, target, second_target, allowed=True,
-                              reason="target_object_contact", distance=-.0035)
-        # Sub-2mm non-exempted contacts are subthreshold grazes, not collisions.
-        assert_classification(env, arm, target, allowed=True, subthreshold=True, distance=-.0015)
-        assert_classification(env, finger, obstacle, allowed=True, subthreshold=True, distance=-.0005)
-        assert_classification(env, target, distractor, allowed=True, subthreshold=True, distance=-.0019)
-        # >= 2 mm non-exempted contacts count as collisions.
-        assert_classification(env, arm, target, allowed=False, distance=-.0025)
-        assert_classification(env, finger, distractor, allowed=False, distance=-.0025)
-        assert_classification(env, finger, obstacle, allowed=False, distance=-.0021)
-        assert_classification(env, target, distractor, allowed=False, distance=-.0021)
-        assert_classification(env, target, distractor, allowed=True, distance=.001, margin=0.)
-        assert_classification(env, target, distractor, allowed=True, subthreshold=True,
-                              distance=.001, margin=.001)
-        for tolerance in [-.001, float("nan"), float("inf")]:
+                              reason="target_object_contact", normal_force_n=10.0)
+
+        # Benign gripper insertion into basket_1 is allowed for finger/hand, forbidden for arm links.
+        assert_classification(env, finger, "basket_1_g2", allowed=True,
+                              reason="container_gripper_insertion", normal_force_n=20.0)
+        assert_classification(env, hand, "basket_1_g2", allowed=True,
+                              reason="container_gripper_insertion", normal_force_n=5.0)
+        assert_classification(env, arm, "basket_1_g2", allowed=False, normal_force_n=5.0)
+
+        # Force threshold boundary (1.0 N) on non-exempted contacts.
+        assert_classification(env, finger, obstacle, allowed=True, subthreshold=True, normal_force_n=0.6)
+        assert_classification(env, target, distractor, allowed=True, subthreshold=True, normal_force_n=0.99)
+        assert_classification(env, finger, obstacle, allowed=False, normal_force_n=1.0)
+        assert_classification(env, finger, distractor, allowed=False, normal_force_n=2.0)
+        assert_classification(env, target, distractor, allowed=False, normal_force_n=1.5)
+
+        for invalid in [-0.1, float("nan"), float("inf"), True]:
             with pytest.raises(ValueError):
-                SceneCollisionMonitor(env, intended_contact_tolerance_m=tolerance)
+                SceneCollisionMonitor(env, force_threshold_n=invalid)
             with pytest.raises(ValueError):
-                SceneCollisionMonitor(env, collision_penetration_threshold_m=tolerance)
+                SceneCollisionMonitor(env, displacement_threshold_m=invalid)
 
 
-def test_only_correct_plate_upper_surface_is_allowed():
+def test_only_correct_plate_and_co_destination_targets_are_allowed():
     with load_episode("t04", 0, render_size=128) as (env, _, _):
-        target, left, right = "porcelain_mug_1_g1", "plate_1_g1", "plate_2_g1"
-        top = top_point(env, left)
-        assert_classification(env, left, target, allowed=True, reason="goal_destination_support", point=top)
-        assert_classification(env, right, target, allowed=False, point=top_point(env, right))
-        assert_classification(env, left, target, allowed=False, point=top, normal=(1, 0, 0))
-        assert_classification(env, left, target, allowed=False, point=top + [.5, 0, 0])
+        mug1, mug2 = "porcelain_mug_1_g1", "white_yellow_mug_1_g1"
+        left, right = "plate_1_g1", "plate_2_g1"
+        top_left = top_point(env, left)
+        assert_classification(env, left, mug1, allowed=True, reason="goal_destination_cavity", point=top_left)
+        assert_classification(env, right, mug1, allowed=False, point=top_point(env, right), normal_force_n=3.0)
+        # In t04 the two mugs have distinct destinations (plate_1 vs plate_2), so colliding them is forbidden.
+        assert_classification(env, mug1, mug2, allowed=False, normal_force_n=3.0)
 
 
 def test_caddy_support_respects_destination_compartment():
@@ -119,25 +131,37 @@ def test_caddy_support_respects_destination_compartment():
         site = env.sim.model.site_name2id("desk_caddy_1_back_contain_region")
         point = env.sim.data.site_xpos[site].copy()
         point[2] = top_point(env, floor)[2]
-        assert_classification(env, floor, target, allowed=True, reason="goal_destination_support", point=point)
-        assert_classification(env, floor, target, allowed=False, point=point + [.09, 0, 0])
+        assert_classification(env, floor, target, allowed=True, reason="goal_destination_cavity", point=point)
+        assert_classification(env, floor, target, allowed=False, point=point + [.09, 0, 0], normal_force_n=3.0)
 
 
-@pytest.mark.parametrize("task,handle", [
-    ("t02", "flat_stove_1_g5"),
-    ("t03", "white_cabinet_1_g40"),
-    ("t09", "microwave_1_g14"),
-])
-def test_fixture_exception_only_allows_fingers_on_declared_handles(task, handle):
-    with load_episode(task, 0, render_size=128) as (env, _, _):
+def test_enclosed_cavities_and_fixture_manipulation_rules():
+    # t09 microwave: mug touching interior ceiling g6 is allowed; mug hitting door g17 is forbidden;
+    # finger/hand pushing door g17 is allowed; arm hitting door g17 is forbidden.
+    with load_episode("t09", 0, render_size=128) as (env, _, _):
         monitor = SceneCollisionMonitor(env)
         finger = next(iter(monitor._finger_geoms))
+        hand = next(iter(monitor._hand_geoms))
         arm = next(g for g, item in monitor.geometry.items()
-                   if item["owner"] == "robot" and g not in monitor._finger_geoms)
-        handle_owner = monitor.geometry[env.sim.model.geom_name2id(handle)]["owner"]
-        wrong_box = next(g for g, item in monitor.geometry.items()
-                         if item["owner"] == handle_owner and g not in monitor._handle_geoms
-                         and int(env.sim.model.geom_type[g]) == 6)
-        assert_classification(env, finger, handle, allowed=True, reason="fixture_finger_interaction")
-        assert_classification(env, finger, wrong_box, allowed=False)
-        assert_classification(env, arm, handle, allowed=False)
+                   if item["owner"] == "robot" and g not in monitor._finger_geoms and g not in monitor._hand_geoms)
+        mug = "white_yellow_mug_1_g1"
+        assert_classification(env, mug, "microwave_1_g6", allowed=True, reason="goal_destination_cavity", normal_force_n=5.0)
+        assert_classification(env, mug, "microwave_1_g17", allowed=False, normal_force_n=5.0)
+        assert_classification(env, finger, "microwave_1_g14", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
+        assert_classification(env, finger, "microwave_1_g17", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
+        assert_classification(env, hand, "microwave_1_g17", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
+        assert_classification(env, arm, "microwave_1_g17", allowed=False, normal_force_n=5.0)
+        assert_classification(env, finger, "microwave_1_g6", allowed=False, normal_force_n=5.0)
+
+    # t03 cabinet: bowl in bottom drawer (g38, g35) allowed; bowl hitting top/middle drawer handles (g18, g29) forbidden;
+    # finger pushing bottom faceplate (g33) allowed; finger hitting cabinet roof (g9) or top drawer (g11) forbidden.
+    with load_episode("t03", 0, render_size=128) as (env, _, _):
+        monitor = SceneCollisionMonitor(env)
+        finger = next(iter(monitor._finger_geoms))
+        bowl = "akita_black_bowl_1_g1"
+        assert_classification(env, bowl, "white_cabinet_1_g35", allowed=True, reason="goal_destination_cavity", normal_force_n=5.0)
+        assert_classification(env, bowl, "white_cabinet_1_g18", allowed=False, normal_force_n=4.0)
+        assert_classification(env, bowl, "white_cabinet_1_g29", allowed=False, normal_force_n=4.0)
+        assert_classification(env, finger, "white_cabinet_1_g33", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
+        assert_classification(env, finger, "white_cabinet_1_g9", allowed=False, normal_force_n=5.0)
+        assert_classification(env, finger, "white_cabinet_1_g11", allowed=False, normal_force_n=5.0)

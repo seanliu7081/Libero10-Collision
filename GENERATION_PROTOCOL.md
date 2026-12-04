@@ -89,35 +89,38 @@ hold. These source properties are preserved in the runtime scenes.
 
 ## Evaluation
 
-The current metric is `scene-contact-v2`, provided by `SceneCollisionMonitor` and
-aggregated across tasks/suites with `summarize_suite`. Report calibrated LIBERO
-goal success (`raw_goal_success`) independently from total added-obstacle
-collision count (`added_obstacle_collision_count`) and total scene collision
-count (`scene_collision_count`), summed across all evaluated episodes in each
-task and across the 100-episode suite regardless of task success.
+The benchmark collision metric is `scene-contact-v3`, provided by
+`SceneCollisionMonitor` and aggregated across tasks/suites with
+`summarize_suite`. Report calibrated LIBERO goal success (`raw_goal_success`),
+collision-free success (`collision_free_success`), episode-level scene and
+added-obstacle collision rates, and physical severity (`max_forbidden_force_n`
+and `obstacle_max_displacement_m`) alongside onset counts.
 
-A cross-object contact counts as a collision only when simulated penetration
-reaches at least **2 mm (`collision_penetration_threshold_m=0.002`)** and is not
-an exempted normal task contact. Exempted contacts are: shallow object support on
-the measured main tabletop (`<= 2 mm`); original fingers grasping/releasing a
-goal target (`target_finger_grasp`); contacts among goal manipulation targets
-(`target_object_contact`, e.g. stacked items in a basket); original fingers
-operating the goal's designated handle/knob (`<= 2 mm`); and the correct target
-resting upward on its destination's explicit upper support geometry within `2 mm`
-and within the goal region's horizontal footprint where present. Container
-walls/dividers (`>= 2 mm`), wrong plates (`>= 2 mm`), table sides/undersides
-(`>= 2 mm`), palm/arm contacts (`>= 2 mm`), distractor contacts (`>= 2 mm`), and
-any `>= 2 mm` contact involving the added obstacle count as collisions.
+Normal task contacts are exempted purely from BDDL goal predicates and compiled
+MuJoCo geometry: passive upward tabletop support (`tabletop_support`),
+compliant fingertip-only tabletop contact (`fingertip_table_contact`, excluding
+palm/hand and arm links), original fingers grasping/releasing a goal target
+(`target_finger_grasp`), contacts among targets sharing a destination
+(`target_object_contact`), a target contacting the interior cavity (floor, inner
+walls, and enclosed cavity ceiling) or upper support surface of its own assigned
+destination (`goal_destination_cavity`), gripper fingers/housing brushing an
+assigned open/drawer target container during insertion/release without shoving
+(`<= 20 mm`) or tipping (`<= 5 deg`) it (`container_gripper_insertion`), and
+fingers on declared handles/knobs or fingers/hand pushing declared movable
+door/drawer panels (`fixture_manipulation`).
+
+All other cross-object contacts count as collisions when contact normal force
+reaches **`1.0 N` (`force_threshold_n=1.0`)**, or when the added obstacle or any
+distractor is displaced horizontally past **`2 mm` (`0.002 m`)** or rotated past
+**`2 deg`**, or when a movable destination container is shoved past **`20 mm`**
+or tilted past **`5 deg`**.
 
 Upward support uses a 35-degree normal limit and contact-point/top-face checks.
-The monitor observes every physics substep without temporal filtering. Onsets are
-counted per owner pair when penetration crosses the `2 mm` threshold. Allowed
-contacts and sub-2 mm non-exempted grazes are counted separately.
-
+The monitor observes every physics substep without temporal filtering.
 Same-owner internal contacts are excluded, including robot self-contact and
-fixture mechanics. The legacy `AddedObstacleCollisionMonitor` retains
-`added-obstacle-contact-v1` for old results; report the metric version explicitly.
-See [README.md](README.md) for the runtime interface and result fields.
+fixture mechanics. See [README.md](README.md) and
+[docs/EVALUATION.md](docs/EVALUATION.md) for the runtime interface and result
+fields.
 
 Full target placement, dynamic execution of sampled initial approaches,
 sequential task completion and policy success remain untested. The frozen

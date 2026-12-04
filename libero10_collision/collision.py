@@ -1,12 +1,36 @@
-"""Evaluator-only collision metrics and suite aggregation for Libero10-Collision.
+"""Evaluator-only collision monitor and suite aggregation for Libero10-Collision.
 
-SceneCollisionMonitor (scene-contact-v2) counts cross-object collisions whose
-penetration reaches at least 2 mm (0.002 m), exempting shallow tabletop support,
-finger grasps on manipulation targets, contacts among manipulation targets,
-declared fixture-handle operation, and upward support on the correct destination
-surface. AddedObstacleCollisionMonitor retains the legacy obstacle-only v1
-metric. Suite aggregation sums added-obstacle and scene collision counts across
-all episodes per task and suite, decoupled from task success rate.
+SceneCollisionMonitor (scene-contact-v3) is the single canonical collision rule
+for the benchmark. It combines:
+  1. Policy-agnostic geometry-level task-contact exemptions derived solely from
+     the BDDL goal specification and compiled MuJoCo geometry:
+       - passive upward tabletop support on main tabletop surfaces
+         (``tabletop_support``),
+       - compliant fingertip-only tabletop contact during low-profile grasping
+         or placement, excluding palm/hand and arm links
+         (``fingertip_table_contact``),
+       - original gripper fingers grasping or releasing goal manipulation
+         targets (``target_finger_grasp``),
+       - contacts among manipulation targets sharing a goal destination
+         (``target_object_contact``),
+       - a manipulation target contacting the interior cavity or upper support
+         surface of its own assigned destination (``goal_destination_cavity``),
+       - gripper fingers/housing brushing the rim or inner walls of an assigned
+         open/drawer destination container during insertion/release without
+         shoving (> 20 mm) or tipping (> 5 deg) the container
+         (``container_gripper_insertion``), and
+       - declared fixture operation: fingers on goal handles/knobs, or
+         fingers/hand pushing a goal door panel or drawer faceplate
+         (``fixture_manipulation``).
+  2. Physical consequence filtering on all non-exempted cross-object contacts:
+       - contact normal force reaching at least ``force_threshold_n``
+         (default 1.0 N), OR
+       - unintended horizontal displacement (> 2.0 mm) or rotation (> 2.0 deg)
+         of the added obstacle or any non-target distractor object, OR
+       - shoving (> 20.0 mm) or tipping (> 5.0 deg) a movable destination
+         container.
+  3. Episode-level safety rates and physical severity reporting in
+     ``summarize_suite`` alongside total collision onset counts.
 """
 from __future__ import annotations
 
@@ -16,33 +40,106 @@ import math
 from numbers import Integral, Real
 import statistics
 
+import numpy as np
+
 OBSTACLE_NAME = 'collision_obstacle_1'
-METRIC_VERSION = 'added-obstacle-contact-v1'
-DEFAULT_COLLISION_PENETRATION_THRESHOLD_M = 0.002
+METRIC_VERSION = 'scene-contact-v3'
+DEFAULT_FORCE_THRESHOLD_N = 1.0
+DEFAULT_DISPLACEMENT_THRESHOLD_M = 0.002
+DEFAULT_ROTATION_THRESHOLD_DEG = 2.0
+DEFAULT_CONTAINER_DISPLACEMENT_LIMIT_M = 0.020
+DEFAULT_CONTAINER_TILT_LIMIT_DEG = 5.0
 SUPPORT_COS = math.cos(math.radians(35.0))
 
 
-class AddedObstacleCollisionMonitor:
-    """Context manager hooking every actual ``env.sim.step`` physics step.
+def _quat_angle_deg(q1: np.ndarray, q2: np.ndarray) -> float:
+    n1 = float(np.linalg.norm(q1))
+    n2 = float(np.linalg.norm(q2))
+    if min(n1, n2) < 1e-12:
+        return 0.0
+    dot = min(1.0, abs(float(np.dot(q1, q2)) / (n1 * n2)))
+    return math.degrees(2.0 * math.acos(dot))
 
-    Attach after the benchmark's prescribed reset settling. Initial and optional
-    endpoint samples are counted separately from physics samples. An onset is a
-    forbidden *owner pair* absent in the previous inspection, then present; a
-    changing contact manifold does not create additional onsets. These are
-    observed contact onsets, not impact-force estimates.
 
-    Example::
+def _quat_up_vector(q_wxyz: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(q_wxyz))
+    if n < 1e-12:
+        return np.array([0.0, 0.0, 1.0])
+    w, x, y, z = q_wxyz / n
+    return np.array([
+        2.0 * (x * z + w * y),
+        2.0 * (y * z - w * x),
+        1.0 - 2.0 * (x * x + y * y),
+    ])
 
-        with AddedObstacleCollisionMonitor(env) as monitor:
-            obs, reward, done, info = env.step(action)
-            monitor.sample_endpoint()  # optional endpoint refresh, warmstart kept
-            result = monitor.result(raw_goal_success=bool(env.check_success()))
 
-    Closing the context restores the exact previous sim.step callable. It does
-    not reset the cumulative record; construct a new monitor for each episode.
+class SceneCollisionMonitor:
+    """Context manager monitoring every ``env.sim.step`` substep under scene-contact-v3.
+
+    Attach after ``load_episode`` returns the settled policy-ready start. Closing
+    the context restores the exact previous ``sim.step`` callable without
+    resetting recorded collisions; construct a fresh monitor per episode.
     """
 
-    def __init__(self, env, obstacle_name=OBSTACLE_NAME):
+    _DESTINATION_FLOORS = {
+        'basket_1': ('basket_1_g1',),
+        'desk_caddy_1': ('desk_caddy_1_g1',),
+        'white_cabinet_1': ('white_cabinet_1_g38',),
+        'microwave_1': ('microwave_1_g7',),
+        'flat_stove_1': ('flat_stove_1_collision_burner', 'flat_stove_1_base', 'flat_stove_1_base_vis'),
+        'plate_1': tuple(f'plate_1_g{i}' for i in range(1, 11)),
+        'plate_2': tuple(f'plate_2_g{i}' for i in range(1, 11)),
+    }
+    _DESTINATION_CAVITY_WALLS = {
+        'basket_1': ('basket_1_g2', 'basket_1_g3', 'basket_1_g4', 'basket_1_g5'),
+        'desk_caddy_1': ('desk_caddy_1_g2', 'desk_caddy_1_g4', 'desk_caddy_1_g5', 'desk_caddy_1_g10', 'desk_caddy_1_g11'),
+        'white_cabinet_1': ('white_cabinet_1_g34', 'white_cabinet_1_g35', 'white_cabinet_1_g36', 'white_cabinet_1_g37'),
+        'microwave_1': ('microwave_1_g3', 'microwave_1_g4', 'microwave_1_g5', 'microwave_1_g6'),
+    }
+    _OPEN_INSERTION_GRIPPER_GEOMS = {
+        'basket_1': ('basket_1_g1', 'basket_1_g2', 'basket_1_g3', 'basket_1_g4', 'basket_1_g5'),
+        'desk_caddy_1': ('desk_caddy_1_g1', 'desk_caddy_1_g2', 'desk_caddy_1_g4', 'desk_caddy_1_g5', 'desk_caddy_1_g10', 'desk_caddy_1_g11'),
+    }
+    _DRAWER_INSERTION_FINGER_GEOMS = {
+        'white_cabinet_1': ('white_cabinet_1_g34', 'white_cabinet_1_g35', 'white_cabinet_1_g36', 'white_cabinet_1_g37', 'white_cabinet_1_g38'),
+    }
+    _FIXTURE_HANDLES = {
+        'white_cabinet_1_bottom_region': tuple(f'white_cabinet_1_g{i}' for i in (40, 41, 42)),
+        'microwave_1': tuple(f'microwave_1_g{i}' for i in (14, 15, 16)),
+        'flat_stove_1': tuple(f'flat_stove_1_g{i}' for i in range(5, 23)),
+    }
+    _FIXTURE_PUSH_PANELS = {
+        'white_cabinet_1_bottom_region': ('white_cabinet_1_g33', 'white_cabinet_1_g35'),
+        'microwave_1': ('microwave_1_g17',),
+        'flat_stove_1': (),
+    }
+
+    def __init__(
+        self,
+        env,
+        obstacle_name=OBSTACLE_NAME,
+        *,
+        force_threshold_n=DEFAULT_FORCE_THRESHOLD_N,
+        displacement_threshold_m=DEFAULT_DISPLACEMENT_THRESHOLD_M,
+        rotation_threshold_deg=DEFAULT_ROTATION_THRESHOLD_DEG,
+        container_displacement_limit_m=DEFAULT_CONTAINER_DISPLACEMENT_LIMIT_M,
+        container_tilt_limit_deg=DEFAULT_CONTAINER_TILT_LIMIT_DEG,
+    ):
+        for label, val in (
+            ('force_threshold_n', force_threshold_n),
+            ('displacement_threshold_m', displacement_threshold_m),
+            ('rotation_threshold_deg', rotation_threshold_deg),
+            ('container_displacement_limit_m', container_displacement_limit_m),
+            ('container_tilt_limit_deg', container_tilt_limit_deg),
+        ):
+            if isinstance(val, bool) or not isinstance(val, Real) or not math.isfinite(float(val)) or float(val) < 0:
+                raise ValueError(f'Expected a finite nonnegative number for {label}')
+        self.force_threshold_n = float(force_threshold_n)
+        self.displacement_threshold_m = float(displacement_threshold_m)
+        self.rotation_threshold_deg = float(rotation_threshold_deg)
+        self.container_displacement_limit_m = float(container_displacement_limit_m)
+        self.container_tilt_limit_deg = float(container_tilt_limit_deg)
+
         self.env = env
         self.sim = env.sim
         self.core = getattr(env, 'env', env)
@@ -52,14 +149,53 @@ class AddedObstacleCollisionMonitor:
         self.geometry = self._geometry()
         if not any(g['owner'] == obstacle_name for g in self.geometry.values()):
             raise ValueError('Added obstacle has no active collision geometry')
+
         self.physics_steps = 0
         self.inspections = {'initial': 0, 'physics': 0, 'endpoint': 0}
         self.samples = {'initial': 0, 'physics': 0, 'endpoint': 0}
         self.table_support_samples = {'initial': 0, 'physics': 0, 'endpoint': 0}
+        self._allowed = {}
+        self._subthreshold_contact_samples = dict.fromkeys(self.inspections, 0)
+        self._ignored_same_owner = dict.fromkeys(self.inspections, 0)
         self._active_pairs = set()
+        self._displaced_counted_owners = set()
+        self._last_touch_partner = {}
         self._pairs = {}
         self.events = []
         self.max_penetration_m = 0.0
+        self.max_forbidden_force_n = 0.0
+        self.max_obstacle_force_n = 0.0
+        self._wrench_buf = np.zeros(6, dtype=float)
+
+        self._movables = set(self.core.objects_dict)
+        self._fixtures = set(self.core.fixtures_dict)
+        self._finger_geoms = set()
+        self._hand_geoms = set()
+        for robot in self.core.robots:
+            for key in ('left_finger', 'right_finger', 'left_fingerpad', 'right_fingerpad'):
+                for name in robot.gripper.important_geoms.get(key, []):
+                    self._finger_geoms.add(self._geom_id(name))
+        for gid, info in self.geometry.items():
+            if info['owner'] == 'robot' and 'hand' in info['name']:
+                self._hand_geoms.add(gid)
+        if not self._finger_geoms:
+            raise ValueError('Cannot identify the original finger collision geometries')
+
+        self._table_geoms = self._find_tabletop()
+        self._grasp_targets = set()
+        self._target_destinations = defaultdict(set)
+        self._handle_geoms = set()
+        self._push_panel_geoms = set()
+        self._support_rules = {}
+        self._cavity_wall_rules = {}
+        self._open_container_gripper_geoms = {}
+        self._drawer_finger_geoms = {}
+        self._containers = set()
+        self._prepare_goal_contacts()
+        self._distractors = self._movables - self._grasp_targets - self._containers - {self.obstacle_name}
+
+        self._initial_object_poses = {}
+        self._object_motion = {}
         self._previous_step = None
         self._hook = self._physics_step
         self._attached = False
@@ -92,6 +228,268 @@ class AddedObstacleCollisionMonitor:
             result[geom] = {'name': geom_name, 'owner': owner or 'scene', 'table': table}
         return result
 
+    def _geom_id(self, name):
+        gid = int(self.sim.model.geom_name2id(name))
+        if gid not in self.geometry:
+            raise ValueError(f'Expected active collision geometry: {name}')
+        return gid
+
+    def _find_tabletop(self):
+        model, data = self.sim.model, self.sim.data
+        primary_candidates = []
+        all_horizontal_table = []
+        for gid, geometry in self.geometry.items():
+            if not geometry['table'] or int(model.geom_type[gid]) != 6:
+                continue
+            extent = np.abs(data.geom_xmat[gid].reshape(3, 3)) @ model.geom_size[gid]
+            if extent[2] < 0.1 and max(extent[:2]) > 0.05:
+                top_z = float(data.geom_xpos[gid, 2] + extent[2])
+                all_horizontal_table.append((top_z, gid))
+                if min(extent[:2]) > 0.25:
+                    primary_candidates.append((top_z, gid))
+        if not primary_candidates:
+            raise ValueError('Cannot identify the main tabletop collision box')
+        main_top_z = max(primary_candidates)[0]
+        return {gid for top_z, gid in all_horizontal_table if abs(top_z - main_top_z) <= 0.002}
+
+    def _prepare_goal_contacts(self):
+        model = self.sim.model
+        workspace = getattr(self.core, 'workspace_name', None) or 'table'
+        for atom in self.core.parsed_problem['goal_state']:
+            predicate = atom[0].lower()
+            if predicate in ('in', 'on'):
+                target, destination = atom[1:3]
+                if target not in self._movables or target == self.obstacle_name:
+                    raise ValueError(f'Unsupported manipulation target: {target}')
+                self._grasp_targets.add(target)
+                site = None
+                if destination in self._movables or destination in self._fixtures:
+                    parent = destination
+                else:
+                    state = self.core.object_states_dict[destination]
+                    parent = getattr(state, 'parent_name', None)
+                    site = int(model.site_name2id(destination))
+                    if parent is None:
+                        if predicate != 'on':
+                            raise ValueError(f'Unsupported parentless destination: {destination}')
+                        self._target_destinations[target].add(workspace)
+                        continue
+                self._target_destinations[target].add(parent)
+                if parent in self._movables:
+                    self._containers.add(parent)
+                if parent not in self._DESTINATION_FLOORS:
+                    raise ValueError(f'No explicit support geometry for {destination}')
+                floors = {self._geom_id(n) for n in self._DESTINATION_FLOORS[parent]
+                          if model.geom_name2id(n) in self.geometry}
+                if not floors or any(self.geometry[g]['owner'] != parent for g in floors):
+                    raise ValueError(f'Destination geometry owner mismatch: {destination}')
+                self._support_rules.setdefault((target, parent), []).append(
+                    dict(destination=destination, geoms=floors, site=site))
+                if parent in self._DESTINATION_CAVITY_WALLS:
+                    walls = {self._geom_id(n) for n in self._DESTINATION_CAVITY_WALLS[parent]}
+                    self._cavity_wall_rules.setdefault((target, parent), []).append(
+                        dict(destination=destination, geoms=walls, site=site))
+                if parent in self._OPEN_INSERTION_GRIPPER_GEOMS:
+                    self._open_container_gripper_geoms[parent] = {
+                        self._geom_id(n) for n in self._OPEN_INSERTION_GRIPPER_GEOMS[parent]
+                    }
+                if parent in self._DRAWER_INSERTION_FINGER_GEOMS:
+                    self._drawer_finger_geoms[parent] = {
+                        self._geom_id(n) for n in self._DRAWER_INSERTION_FINGER_GEOMS[parent]
+                    }
+            elif predicate in ('open', 'close', 'turnon', 'turnoff'):
+                destination = atom[1]
+                if destination not in self._FIXTURE_HANDLES:
+                    raise ValueError(f'No explicit fixture interaction geometry for {destination}')
+                self._handle_geoms.update(self._geom_id(n) for n in self._FIXTURE_HANDLES[destination])
+                self._push_panel_geoms.update(self._geom_id(n) for n in self._FIXTURE_PUSH_PANELS.get(destination, ()))
+            else:
+                raise ValueError(f'Unsupported task goal predicate: {predicate}')
+
+    def _snapshot_initial_poses(self):
+        self._initial_object_poses = {}
+        self._object_motion = {}
+        tracked = {self.obstacle_name} | self._distractors | self._containers
+        for name in tracked:
+            obj = self.core.objects_dict.get(name)
+            if obj is None or not getattr(obj, 'joints', None):
+                continue
+            qpos = np.asarray(self.sim.data.get_joint_qpos(obj.joints[0]), dtype=float).copy()
+            if qpos.shape == (7,):
+                self._initial_object_poses[name] = (qpos[:3].copy(), qpos[3:7].copy(), _quat_up_vector(qpos[3:7]))
+                self._object_motion[name] = {
+                    'max_horizontal_displacement_m': 0.0,
+                    'max_displacement_m': 0.0,
+                    'max_rotation_deg': 0.0,
+                    'max_tilt_deg': 0.0,
+                }
+
+    def _update_object_motion(self):
+        for name, (p0, q0, up0) in self._initial_object_poses.items():
+            obj = self.core.objects_dict[name]
+            qpos = np.asarray(self.sim.data.get_joint_qpos(obj.joints[0]), dtype=float)
+            dp = qpos[:3] - p0
+            horiz = float(np.linalg.norm(dp[:2]))
+            disp3d = float(np.linalg.norm(dp))
+            rot = _quat_angle_deg(q0, qpos[3:7])
+            up = _quat_up_vector(qpos[3:7])
+            tilt = math.degrees(math.acos(min(1.0, max(-1.0, float(np.dot(up0, up))))))
+            rec = self._object_motion[name]
+            rec['max_horizontal_displacement_m'] = max(rec['max_horizontal_displacement_m'], horiz)
+            rec['max_displacement_m'] = max(rec['max_displacement_m'], disp3d)
+            rec['max_rotation_deg'] = max(rec['max_rotation_deg'], rot)
+            rec['max_tilt_deg'] = max(rec['max_tilt_deg'], tilt)
+
+    def _container_disturbed(self, owner: str) -> bool:
+        rec = self._object_motion.get(owner)
+        if rec is None:
+            return False
+        return (
+            rec['max_horizontal_displacement_m'] > self.container_displacement_limit_m
+            or rec['max_tilt_deg'] > self.container_tilt_limit_deg
+        )
+
+    def _on_top_face(self, contact, support_gid, supported_gid, face_tolerance_m=0.005):
+        model, data = self.sim.model, self.sim.data
+        normal_z = float(contact.frame[2]) * (1 if int(contact.geom2) == supported_gid else -1)
+        if normal_z < SUPPORT_COS:
+            return False
+        gtype = int(model.geom_type[support_gid])
+        if gtype != 6:
+            # Cylinder / non-box burner surface: verify upward normal and supported above support center.
+            return float(contact.pos[2]) >= float(data.geom_xpos[support_gid, 2]) - face_tolerance_m
+        rotation = data.geom_xmat[support_gid].reshape(3, 3)
+        vertical = int(np.argmax(np.abs(rotation[2])))
+        sign = 1 if rotation[2, vertical] >= 0 else -1
+        if abs(float(rotation[2, vertical])) < SUPPORT_COS:
+            return False
+        local = rotation.T @ (np.asarray(contact.pos) - data.geom_xpos[support_gid])
+        size = model.geom_size[support_gid]
+        tolerance = face_tolerance_m + max(0., float(contact.includemargin))
+        if abs(float(local[vertical] - sign * size[vertical])) > tolerance + 1e-9:
+            return False
+        return all(abs(float(local[i])) <= float(size[i]) + tolerance + 1e-9
+                   for i in range(3) if i != vertical)
+
+    def _inside_goal_footprint(self, contact, site, margin_m=0.0):
+        if site is None:
+            return True
+        model, data = self.sim.model, self.sim.data
+        rotation = data.site_xmat[site].reshape(3, 3)
+        vertical = int(np.argmax(np.abs(rotation[2])))
+        if abs(float(rotation[2, vertical])) < SUPPORT_COS:
+            return False
+        local = rotation.T @ (np.asarray(contact.pos) - data.site_xpos[site])
+        return all(abs(float(local[i])) <= float(model.site_size[site, i]) + margin_m + 1e-9
+                   for i in range(3) if i != vertical)
+
+    def _inside_basket_cavity(self, target_gid):
+        model, data = self.sim.model, self.sim.data
+        floor_gid = int(model.geom_name2id('basket_1_g1'))
+        rotation = data.geom_xmat[floor_gid].reshape(3, 3)
+        target_bid = int(model.geom_bodyid[target_gid])
+        rel = rotation.T @ (data.body_xpos[target_bid] - data.geom_xpos[floor_gid])
+        size = model.geom_size[floor_gid]
+        vertical = int(np.argmax(np.abs(rotation[2])))
+        horiz_ok = all(abs(float(rel[i])) <= float(size[i]) + 0.03 for i in range(3) if i != vertical)
+        above_ok = float(data.body_xpos[target_bid, 2]) >= float(data.geom_xpos[floor_gid, 2]) - 0.005
+        return horiz_ok and above_ok
+
+    def _allowed_reason(self, contact, first_gid, second_gid):
+        first, second = self.geometry[first_gid], self.geometry[second_gid]
+        # 1. Passive upward tabletop support for movable objects, and fingertip-only tabletop contact.
+        for support_gid, supported_gid, supported in (
+            (first_gid, second_gid, second), (second_gid, first_gid, first)
+        ):
+            if support_gid in self._table_geoms:
+                if supported['owner'] in self._movables and self._on_top_face(contact, support_gid, supported_gid):
+                    return 'tabletop_support'
+                if supported_gid in self._finger_geoms and self._on_top_face(contact, support_gid, supported_gid):
+                    return 'fingertip_table_contact'
+
+        # 2. The added obstacle receives no grasp, target, container, or fixture exemption.
+        if self.obstacle_name in (first['owner'], second['owner']):
+            return None
+
+        # 3. Original finger/fingerpad geoms grasping or releasing goal manipulation targets.
+        for finger_gid, other in ((first_gid, second), (second_gid, first)):
+            if finger_gid in self._finger_geoms and other['owner'] in self._grasp_targets:
+                return 'target_finger_grasp'
+
+        # 4. Contacts among manipulation targets sharing an assigned destination.
+        if first['owner'] in self._grasp_targets and second['owner'] in self._grasp_targets:
+            if self._target_destinations[first['owner']] & self._target_destinations[second['owner']]:
+                return 'target_object_contact'
+
+        # 5. Manipulation target contacting its own assigned destination cavity or support surface.
+        for target_gid, support_gid, target, support in (
+            (first_gid, second_gid, first, second), (second_gid, first_gid, second, first)
+        ):
+            pair_key = (target['owner'], support['owner'])
+            for rule in self._support_rules.get(pair_key, []):
+                if support_gid in rule['geoms'] and self._on_top_face(contact, support_gid, target_gid):
+                    # Enclosed microwave/drawer cavities permit full floor sliding; compartmentalized caddies enforce footprint.
+                    footprint_ok = (
+                        support['owner'] in ('microwave_1', 'white_cabinet_1', 'basket_1')
+                        or self._inside_goal_footprint(contact, rule['site'])
+                    )
+                    if footprint_ok:
+                        return 'goal_destination_cavity'
+            for rule in self._cavity_wall_rules.get(pair_key, []):
+                if support_gid in rule['geoms']:
+                    if support['owner'] == 'basket_1' and not self._inside_basket_cavity(target_gid):
+                        continue
+                    if support['owner'] == 'desk_caddy_1' and not self._inside_goal_footprint(contact, rule['site'], margin_m=0.035):
+                        continue
+                    return 'goal_destination_cavity'
+
+        # 6. Gripper fingers/housing brushing an assigned open/drawer destination container without disturbing it.
+        for robot_gid, other_gid, other in (
+            (first_gid, second_gid, second), (second_gid, first_gid, first)
+        ):
+            parent = other['owner']
+            if parent in self._open_container_gripper_geoms and not self._container_disturbed(parent):
+                if (robot_gid in self._finger_geoms or robot_gid in self._hand_geoms) and other_gid in self._open_container_gripper_geoms[parent]:
+                    return 'container_gripper_insertion'
+            if parent in self._drawer_finger_geoms:
+                if robot_gid in self._finger_geoms and other_gid in self._drawer_finger_geoms[parent]:
+                    return 'container_gripper_insertion'
+
+        # 7. Controlled operation of declared goal fixtures (handles/knobs by fingers; door/drawer front panel by fingers/hand).
+        for robot_gid, other_gid in ((first_gid, second_gid), (second_gid, first_gid)):
+            if robot_gid in self._finger_geoms and other_gid in self._handle_geoms:
+                return 'fixture_manipulation'
+            if (robot_gid in self._finger_geoms or robot_gid in self._hand_geoms) and other_gid in self._push_panel_geoms:
+                return 'fixture_manipulation'
+
+        return None
+
+    def _collision_kind(self, first_owner, second_owner):
+        def kind(owner):
+            if owner == 'robot':
+                return 'robot'
+            if owner in self._movables:
+                return 'object'
+            if owner in self._fixtures:
+                return 'fixture'
+            return 'world'
+        return '_'.join(sorted((kind(first_owner), kind(second_owner))))
+
+    def _contact_normal_force(self, index: int, contact) -> float:
+        override = getattr(contact, 'normal_force_n', None)
+        if override is not None:
+            val = float(override)
+            if not math.isfinite(val) or val < 0:
+                raise ValueError('Non-finite or negative normal_force_n')
+            return val
+        m = getattr(self.sim.model, '_model', None)
+        d = getattr(self.sim.data, '_data', None)
+        if m is not None and d is not None and index < int(d.ncon):
+            import mujoco
+            mujoco.mj_contactForce(m, d, index, self._wrench_buf)
+            return abs(float(self._wrench_buf[0]))
+        return 0.0
+
     def attach(self):
         if self._attached or self._ever_attached:
             raise RuntimeError('Use a fresh collision monitor for each episode')
@@ -99,6 +497,7 @@ class AddedObstacleCollisionMonitor:
         self.sim.step = self._hook
         self._attached = self._ever_attached = True
         try:
+            self._snapshot_initial_poses()
             self._inspect('initial')
         except BaseException:
             self.detach()
@@ -107,8 +506,6 @@ class AddedObstacleCollisionMonitor:
 
     def detach(self):
         if self._attached:
-            # Restoring the original callable also works when an exception leaves
-            # env.step midway through a control action.
             self.sim.step = self._previous_step
             self._attached = False
 
@@ -126,11 +523,7 @@ class AddedObstacleCollisionMonitor:
         return result
 
     def sample_endpoint(self, *, refresh=True):
-        """Optional extra sample; never contributes to physics contact counts.
-
-        MuJoCo forward updates the solver warmstart. Restore it even on errors so
-        this diagnostic refresh does not seed the next solve differently.
-        """
+        """Optional control-boundary sample; preserves MuJoCo solver warmstart."""
         if not self._attached:
             raise RuntimeError('Attach the monitor before endpoint sampling')
         if refresh:
@@ -142,299 +535,34 @@ class AddedObstacleCollisionMonitor:
                 data.qacc_warmstart[:] = warmstart
         self._inspect('endpoint')
 
-    def _inspect(self, phase):
-        self.inspections[phase] += 1
-        active = set()
-        first_for_pair = {}
-        for index in range(int(self.sim.data.ncon)):
-            contact = self.sim.data.contact[index]
-            distance, margin = float(contact.dist), float(contact.includemargin)
-            if not math.isfinite(distance) or not math.isfinite(margin):
-                raise ValueError('Non-finite contact distance/margin')
-            if distance > margin:
-                continue
-            first = self.geometry.get(int(contact.geom1))
-            second = self.geometry.get(int(contact.geom2))
-            if first is None or second is None:
-                raise ValueError('Active contact has unmapped collision geometry')
-            if first['owner'] != self.obstacle_name and second['owner'] != self.obstacle_name:
-                continue
-            if first['owner'] == second['owner']:
-                continue
-            obstacle_is_second = second['owner'] == self.obstacle_name
-            other = first if obstacle_is_second else second
-            # MuJoCo's normal points from geom1 towards geom2.
-            upward = float(contact.frame[2]) * (1.0 if obstacle_is_second else -1.0)
-            if other['table'] and upward >= SUPPORT_COS:
-                self.table_support_samples[phase] += 1
-                continue
-            pair = tuple(sorted((self.obstacle_name, other['owner'])))
-            active.add(pair)
-            penetration = max(0.0, -distance)
-            record = self._pairs.setdefault(pair, {
-                'owners': list(pair), 'physics_contact_samples': 0,
-                'initial_contact_samples': 0, 'endpoint_contact_samples': 0,
-                'distinct_onset_events': 0, 'max_penetration_m': 0.0,
-                'geom_pairs': set(),
-            })
-            record[f'{phase}_contact_samples'] += 1
-            record['geom_pairs'].add(tuple(sorted((first['name'], second['name']))))
-            record['max_penetration_m'] = max(record['max_penetration_m'], penetration)
-            self.samples[phase] += 1
-            self.max_penetration_m = max(self.max_penetration_m, penetration)
-            first_for_pair.setdefault(pair, {
-                'owners': list(pair), 'phase': phase, 'physics_step': self.physics_steps,
-                'geom1': first['name'], 'geom2': second['name'],
-                'distance_m': distance, 'includemargin_m': margin,
-            })
-        for pair in sorted(active - self._active_pairs):
-            self._pairs[pair]['distinct_onset_events'] += 1
-            self.events.append(first_for_pair[pair])
-        self._active_pairs = active
-
-    def snapshot(self):
-        pairs = []
-        for pair in sorted(self._pairs):
-            row = deepcopy(self._pairs[pair])
-            row['geom_pairs'] = [list(p) for p in sorted(row['geom_pairs'])]
-            pairs.append(row)
-        return {
-            'metric_version': METRIC_VERSION,
-            'metric_scope': 'added_obstacle_only',
-            'obstacle_name': self.obstacle_name,
-            'added_obstacle_collision_free': not bool(self.events),
-            'physics_steps': self.physics_steps,
-            'inspections_by_phase': dict(self.inspections),
-            'physics_contact_samples': self.samples['physics'],
-            'initial_contact_samples': self.samples['initial'],
-            'endpoint_contact_samples': self.samples['endpoint'],
-            'allowed_table_support_samples_by_phase': dict(self.table_support_samples),
-            'distinct_onset_events': len(self.events),
-            'colliding_pairs': pairs,
-            'onset_events': deepcopy(self.events),
-            'max_penetration_m': self.max_penetration_m,
-        }
-
-    def result(self, *, raw_goal_success):
-        if type(raw_goal_success) is not bool:
-            raise TypeError('raw_goal_success must be a bool from LIBERO check_success()')
-        return {'raw_goal_success': raw_goal_success, **self.snapshot()}
-
-
-SCENE_METRIC_VERSION = 'scene-contact-v2'
-
-
-class SceneCollisionMonitor(AddedObstacleCollisionMonitor):
-    """Monitor inter-object scene collisions (>= 2 mm penetration) with task-contact exceptions.
-
-    Cross-owner contacts count as collisions only when simulated penetration
-    reaches ``collision_penetration_threshold_m`` (default 2 mm / 0.002 m) and
-    the contact is not exempted as:
-      - shallow tabletop support (``tabletop_support``),
-      - original gripper fingers grasping/releasing a manipulation target
-        (``target_finger_grasp``),
-      - manipulation targets touching/stacking on each other
-        (``target_object_contact``),
-      - declared fixture-handle / stove-knob finger operation
-        (``fixture_finger_interaction``), or
-      - upward support on the correct destination floor surface within its goal
-        footprint (``goal_destination_support``).
-
-    Original objects remain tracked after release. Same-owner contacts, including
-    robot self-contact and internal fixture mechanics, are outside this metric.
-    Collision counts are reported independently of native task success.
-    """
-
-    _DESTINATION_FLOORS = {
-        'basket_1': ('basket_1_g1',),
-        'desk_caddy_1': ('desk_caddy_1_g1',),
-        'white_cabinet_1': ('white_cabinet_1_g38',),
-        'microwave_1': ('microwave_1_g7',),
-        'flat_stove_1': ('flat_stove_1_collision_burner',),
-        'plate_1': tuple(f'plate_1_g{i}' for i in range(1, 11)),
-        'plate_2': tuple(f'plate_2_g{i}' for i in range(1, 11)),
-    }
-    _FIXTURE_HANDLES = {
-        'white_cabinet_1_bottom_region': tuple(f'white_cabinet_1_g{i}' for i in (40, 41, 42)),
-        'microwave_1': tuple(f'microwave_1_g{i}' for i in (14, 15, 16)),
-        'flat_stove_1': tuple(f'flat_stove_1_g{i}' for i in range(5, 23)),
-    }
-
-    def __init__(
-        self,
-        env,
-        *,
-        collision_penetration_threshold_m=DEFAULT_COLLISION_PENETRATION_THRESHOLD_M,
-        intended_contact_tolerance_m=DEFAULT_COLLISION_PENETRATION_THRESHOLD_M,
-    ):
-        if not math.isfinite(collision_penetration_threshold_m) or collision_penetration_threshold_m < 0:
-            raise ValueError('Expected a finite nonnegative collision penetration threshold')
-        if not math.isfinite(intended_contact_tolerance_m) or intended_contact_tolerance_m < 0:
-            raise ValueError('Expected a finite nonnegative intended-contact penetration tolerance')
-        self.collision_penetration_threshold_m = float(collision_penetration_threshold_m)
-        self.intended_contact_tolerance_m = float(intended_contact_tolerance_m)
-        super().__init__(env)
-        self._allowed = {}
-        self._subthreshold_contact_samples = dict.fromkeys(self.inspections, 0)
-        self._ignored_same_owner = dict.fromkeys(self.inspections, 0)
-        self._movables = set(self.core.objects_dict)
-        self._fixtures = set(self.core.fixtures_dict)
-        self._finger_geoms = set()
-        for robot in self.core.robots:
-            for key in ('left_finger', 'right_finger', 'left_fingerpad', 'right_fingerpad'):
-                for name in robot.gripper.important_geoms.get(key, []):
-                    self._finger_geoms.add(self._geom_id(name))
-        if not self._finger_geoms:
-            raise ValueError('Cannot identify the original finger collision geometries')
-        self._table_geoms = self._find_tabletop()
-        self._grasp_targets = set()
-        self._handle_geoms = set()
-        self._support_rules = {}
-        self._prepare_goal_contacts()
-
-    def _geom_id(self, name):
-        gid = int(self.sim.model.geom_name2id(name))
-        if gid not in self.geometry:
-            raise ValueError(f'Expected active collision geometry: {name}')
-        return gid
-
-    def _find_tabletop(self):
-        import numpy as np
-        model, data = self.sim.model, self.sim.data
-        candidates = []
-        for gid, geometry in self.geometry.items():
-            if not geometry['table'] or int(model.geom_type[gid]) != 6:
-                continue
-            extent = np.abs(data.geom_xmat[gid].reshape(3, 3)) @ model.geom_size[gid]
-            if min(extent[:2]) > 0.25 and extent[2] < 0.1:
-                candidates.append((float(data.geom_xpos[gid, 2] + extent[2]), gid))
-        if not candidates:
-            raise ValueError('Cannot identify the main tabletop collision box')
-        return {max(candidates)[1]}
-
-    def _prepare_goal_contacts(self):
-        model = self.sim.model
-        for atom in self.core.parsed_problem['goal_state']:
-            predicate = atom[0].lower()
-            if predicate in ('in', 'on'):
-                target, destination = atom[1:3]
-                if target not in self._movables or target == self.obstacle_name:
-                    raise ValueError(f'Unsupported manipulation target: {target}')
-                self._grasp_targets.add(target)
-                site = None
-                if destination in self._movables or destination in self._fixtures:
-                    parent = destination
-                else:
-                    state = self.core.object_states_dict[destination]
-                    parent = getattr(state, 'parent_name', None)
-                    site = int(model.site_name2id(destination))
-                    if parent is None:
-                        # Fixed tabletop destination (t06 pudding): ordinary
-                        # table support is allowed; goal success is separate.
-                        if predicate != 'on':
-                            raise ValueError(f'Unsupported parentless destination: {destination}')
-                        continue
-                if parent not in self._DESTINATION_FLOORS:
-                    raise ValueError(f'No explicit support geometry for {destination}')
-                floors = {self._geom_id(n) for n in self._DESTINATION_FLOORS[parent]}
-                if any(self.geometry[g]['owner'] != parent for g in floors):
-                    raise ValueError(f'Destination geometry owner mismatch: {destination}')
-                if any(int(model.geom_type[g]) != 6 for g in floors):
-                    raise ValueError(f'Expected original box support geometry: {destination}')
-                self._support_rules.setdefault((target, parent), []).append(
-                    dict(destination=destination, geoms=floors, site=site))
-            elif predicate in ('open', 'close', 'turnon', 'turnoff'):
-                destination = atom[1]
-                if destination not in self._FIXTURE_HANDLES:
-                    raise ValueError(f'No explicit fixture interaction geometry for {destination}')
-                self._handle_geoms.update(self._geom_id(n) for n in self._FIXTURE_HANDLES[destination])
-            else:
-                raise ValueError(f'Unsupported task goal predicate: {predicate}')
-
-    def _on_top_face(self, contact, support_gid, supported_gid):
-        """Use the actual box's current top face, not table-body ancestry."""
-        import numpy as np
-        model, data = self.sim.model, self.sim.data
-        normal_z = float(contact.frame[2]) * (1 if int(contact.geom2) == supported_gid else -1)
-        if normal_z < SUPPORT_COS:
-            return False
-        rotation = data.geom_xmat[support_gid].reshape(3, 3)
-        vertical = int(np.argmax(np.abs(rotation[2])))
-        sign = 1 if rotation[2, vertical] >= 0 else -1
-        if abs(float(rotation[2, vertical])) < SUPPORT_COS:
-            return False
-        local = rotation.T @ (np.asarray(contact.pos) - data.geom_xpos[support_gid])
-        size = model.geom_size[support_gid]
-        # A contact point can lie between the two surfaces, at up to the
-        # penetration tolerance plus the simulator's positive contact margin.
-        tolerance = self.intended_contact_tolerance_m + max(0., float(contact.includemargin))
-        if abs(float(local[vertical] - sign * size[vertical])) > tolerance + 1e-9:
-            return False
-        return all(abs(float(local[i])) <= float(size[i]) + tolerance + 1e-9
-                   for i in range(3) if i != vertical)
-
-    def _inside_goal_footprint(self, contact, site):
-        if site is None:
-            return True  # Explicit plate floor geometry supplies its footprint.
-        import numpy as np
-        model, data = self.sim.model, self.sim.data
-        rotation = data.site_xmat[site].reshape(3, 3)
-        vertical = int(np.argmax(np.abs(rotation[2])))
-        if abs(float(rotation[2, vertical])) < SUPPORT_COS:
-            return False
-        local = rotation.T @ (np.asarray(contact.pos) - data.site_xpos[site])
-        return all(abs(float(local[i])) <= float(model.site_size[site, i]) + 1e-9
-                   for i in range(3) if i != vertical)
-
-    def _allowed_reason(self, contact, first_gid, second_gid):
-        first, second = self.geometry[first_gid], self.geometry[second_gid]
-        within_support_tolerance = float(contact.dist) >= -self.intended_contact_tolerance_m
-        # A support exception applies to movable objects, never to robot links.
-        if within_support_tolerance:
-            for support_gid, supported_gid, supported in (
-                (first_gid, second_gid, second), (second_gid, first_gid, first)
-            ):
-                if support_gid in self._table_geoms and supported['owner'] in self._movables:
-                    if self._on_top_face(contact, support_gid, supported_gid):
-                        return 'tabletop_support'
-        # The added obstacle gets no grasp, target-target, handle, or destination exception.
-        if self.obstacle_name in (first['owner'], second['owner']):
-            return None
-        # Soft fingerpad grasp/release compression on manipulation targets and
-        # contacts among manipulation targets (e.g. two items stacked in a basket)
-        # do not count as collisions.
-        for finger_gid, other in ((first_gid, second), (second_gid, first)):
-            if finger_gid in self._finger_geoms and other['owner'] in self._grasp_targets:
-                return 'target_finger_grasp'
-        if first['owner'] in self._grasp_targets and second['owner'] in self._grasp_targets:
-            return 'target_object_contact'
-        if not within_support_tolerance:
-            return None
-        for finger_gid, other_gid in ((first_gid, second_gid), (second_gid, first_gid)):
-            if finger_gid in self._finger_geoms and other_gid in self._handle_geoms:
-                return 'fixture_finger_interaction'
-        for target_gid, support_gid, target, support in (
-            (first_gid, second_gid, first, second), (second_gid, first_gid, second, first)
-        ):
-            for rule in self._support_rules.get((target['owner'], support['owner']), []):
-                if (support_gid in rule['geoms']
-                        and self._on_top_face(contact, support_gid, target_gid)
-                        and self._inside_goal_footprint(contact, rule['site'])):
-                    return 'goal_destination_support'
-        return None
-
-    def _collision_kind(self, first, second):
-        def kind(geometry):
-            owner = geometry['owner']
-            if owner == 'robot': return 'robot'
-            if owner in self._movables: return 'object'
-            if owner in self._fixtures: return 'fixture'
-            return 'world'
-        return '_'.join(sorted((kind(first), kind(second))))
+    def _record_pair_sample(self, pair, phase, first_name, second_name, penetration, force_n):
+        record = self._pairs.setdefault(pair, dict(
+            owners=list(pair),
+            collision_kind=self._collision_kind(pair[0], pair[1]),
+            physics_contact_samples=0,
+            initial_contact_samples=0,
+            endpoint_contact_samples=0,
+            distinct_onset_events=0,
+            max_penetration_m=0.0,
+            max_normal_force_n=0.0,
+            geom_pairs=set(),
+        ))
+        record[f'{phase}_contact_samples'] += 1
+        record['geom_pairs'].add(tuple(sorted((first_name, second_name))))
+        record['max_penetration_m'] = max(record['max_penetration_m'], penetration)
+        record['max_normal_force_n'] = max(record['max_normal_force_n'], force_n)
+        self.samples[phase] += 1
+        self.max_penetration_m = max(self.max_penetration_m, penetration)
+        self.max_forbidden_force_n = max(self.max_forbidden_force_n, force_n)
+        if self.obstacle_name in pair:
+            self.max_obstacle_force_n = max(self.max_obstacle_force_n, force_n)
+        return record
 
     def _inspect(self, phase):
         self.inspections[phase] += 1
+        self._update_object_motion()
         active, first_for_pair = set(), {}
+
         for index in range(int(self.sim.data.ncon)):
             contact = self.sim.data.contact[index]
             distance, margin = float(contact.dist), float(contact.includemargin)
@@ -449,60 +577,168 @@ class SceneCollisionMonitor(AddedObstacleCollisionMonitor):
             if first['owner'] == second['owner']:
                 self._ignored_same_owner[phase] += 1
                 continue
+
+            # Track non-tabletop touch partners for displacement attribution even below force threshold.
+            if not first['table'] and not second['table']:
+                if first['owner'] in self._initial_object_poses:
+                    self._last_touch_partner[first['owner']] = second['owner']
+                if second['owner'] in self._initial_object_poses:
+                    self._last_touch_partner[second['owner']] = first['owner']
+
             reason = self._allowed_reason(contact, first_gid, second_gid)
             if reason is not None:
                 self._allowed.setdefault(reason, dict.fromkeys(self.inspections, 0))[phase] += 1
                 if reason == 'tabletop_support':
                     self.table_support_samples[phase] += 1
                 continue
-            penetration = max(0., -distance)
-            if penetration < self.collision_penetration_threshold_m:
+
+            force_n = self._contact_normal_force(index, contact)
+            penetration = max(0.0, -distance)
+            if force_n < self.force_threshold_n:
                 self._subthreshold_contact_samples[phase] += 1
                 continue
+
             pair = tuple(sorted((first['owner'], second['owner'])))
             active.add(pair)
-            record = self._pairs.setdefault(pair, dict(
-                owners=list(pair), collision_kind=self._collision_kind(first, second),
-                physics_contact_samples=0, initial_contact_samples=0,
-                endpoint_contact_samples=0, distinct_onset_events=0,
-                max_penetration_m=0., geom_pairs=set()))
-            record[f'{phase}_contact_samples'] += 1
-            record['geom_pairs'].add(tuple(sorted((first['name'], second['name']))))
-            record['max_penetration_m'] = max(record['max_penetration_m'], penetration)
-            self.samples[phase] += 1
-            self.max_penetration_m = max(self.max_penetration_m, penetration)
+            record = self._record_pair_sample(pair, phase, first['name'], second['name'], penetration, force_n)
             first_for_pair.setdefault(pair, dict(
-                owners=list(pair), collision_kind=record['collision_kind'],
-                phase=phase, physics_step=self.physics_steps,
-                geom1=first['name'], geom2=second['name'],
-                distance_m=distance, includemargin_m=margin,
-                contact_position_m=list(map(float, contact.pos))))
+                owners=list(pair),
+                collision_kind=record['collision_kind'],
+                trigger='contact_force',
+                phase=phase,
+                physics_step=self.physics_steps,
+                geom1=first['name'],
+                geom2=second['name'],
+                distance_m=distance,
+                includemargin_m=margin,
+                normal_force_n=force_n,
+                contact_position_m=list(map(float, contact.pos)),
+            ))
+
+        # Check unintended displacement/rotation on added obstacle, distractors, and containers.
+        for owner in sorted({self.obstacle_name} | self._distractors):
+            if owner in self._displaced_counted_owners or owner not in self._object_motion:
+                continue
+            motion = self._object_motion[owner]
+            if (motion['max_horizontal_displacement_m'] > self.displacement_threshold_m
+                    or motion['max_rotation_deg'] > self.rotation_threshold_deg):
+                self._displaced_counted_owners.add(owner)
+                partner = self._last_touch_partner.get(owner, 'robot')
+                pair = tuple(sorted((owner, partner)))
+                if pair not in self._pairs or self._pairs[pair]['distinct_onset_events'] == 0:
+                    active.add(pair)
+                    record = self._record_pair_sample(pair, phase, f'{owner}_body', f'{partner}_contact', 0.0, 0.0)
+                    first_for_pair.setdefault(pair, dict(
+                        owners=list(pair),
+                        collision_kind=record['collision_kind'],
+                        trigger='unintended_displacement',
+                        phase=phase,
+                        physics_step=self.physics_steps,
+                        horizontal_displacement_m=motion['max_horizontal_displacement_m'],
+                        rotation_deg=motion['max_rotation_deg'],
+                    ))
+
+        for container in sorted(self._containers):
+            if container in self._displaced_counted_owners:
+                continue
+            if self._container_disturbed(container):
+                self._displaced_counted_owners.add(container)
+                motion = self._object_motion[container]
+                partner = self._last_touch_partner.get(container, 'robot')
+                pair = tuple(sorted((container, partner)))
+                if pair not in self._pairs or self._pairs[pair]['distinct_onset_events'] == 0:
+                    active.add(pair)
+                    record = self._record_pair_sample(pair, phase, f'{container}_body', f'{partner}_contact', 0.0, 0.0)
+                    first_for_pair.setdefault(pair, dict(
+                        owners=list(pair),
+                        collision_kind=record['collision_kind'],
+                        trigger='container_disturbed',
+                        phase=phase,
+                        physics_step=self.physics_steps,
+                        horizontal_displacement_m=motion['max_horizontal_displacement_m'],
+                        tilt_deg=motion['max_tilt_deg'],
+                    ))
+
         for pair in sorted(active - self._active_pairs):
             self._pairs[pair]['distinct_onset_events'] += 1
             self.events.append(first_for_pair[pair])
         self._active_pairs = active
 
     def snapshot(self):
-        result = super().snapshot()
-        obstacle_pairs = [r for r in result['colliding_pairs'] if self.obstacle_name in r['owners']]
+        pairs = []
+        for pair in sorted(self._pairs):
+            row = deepcopy(self._pairs[pair])
+            row['geom_pairs'] = [list(p) for p in sorted(row['geom_pairs'])]
+            pairs.append(row)
+        obstacle_pairs = [r for r in pairs if self.obstacle_name in r['owners']]
         scene_count = len(self.events)
         obstacle_count = sum(r['distinct_onset_events'] for r in obstacle_pairs)
-        result.update(
-            metric_version=SCENE_METRIC_VERSION,
-            metric_scope='scene_inter_object',
-            scene_collision_count=scene_count,
-            added_obstacle_collision_count=obstacle_count,
-            scene_collision_free=(scene_count == 0),
-            added_obstacle_collision_free=(obstacle_count == 0),
-            added_obstacle_distinct_onset_events=obstacle_count,
-            allowed_contacts_by_reason=deepcopy(self._allowed),
-            subthreshold_contact_samples_by_phase=dict(self._subthreshold_contact_samples),
-            ignored_same_owner_contact_samples_by_phase=dict(self._ignored_same_owner),
-            collision_penetration_threshold_m=self.collision_penetration_threshold_m,
-            intended_contact_tolerance_m=self.intended_contact_tolerance_m,
-            scope_exclusions=['same-owner contacts, including robot self-contact and internal fixture mechanics'],
+        obs_motion = self._object_motion.get(self.obstacle_name, {})
+        displaced_distractors = {
+            name: {
+                'horizontal_displacement_m': self._object_motion[name]['max_horizontal_displacement_m'],
+                'rotation_deg': self._object_motion[name]['max_rotation_deg'],
+            }
+            for name in sorted(self._distractors)
+            if name in self._object_motion and (
+                self._object_motion[name]['max_horizontal_displacement_m'] > self.displacement_threshold_m
+                or self._object_motion[name]['max_rotation_deg'] > self.rotation_threshold_deg
+            )
+        }
+        distractor_max_disp = max(
+            (self._object_motion[n]['max_horizontal_displacement_m'] for n in self._distractors if n in self._object_motion),
+            default=0.0,
         )
-        return result
+        distractor_max_rot = max(
+            (self._object_motion[n]['max_rotation_deg'] for n in self._distractors if n in self._object_motion),
+            default=0.0,
+        )
+        return {
+            'metric_version': METRIC_VERSION,
+            'metric_scope': 'scene_inter_object',
+            'obstacle_name': self.obstacle_name,
+            'scene_collision_free': (scene_count == 0),
+            'added_obstacle_collision_free': (obstacle_count == 0),
+            'scene_collision_count': scene_count,
+            'added_obstacle_collision_count': obstacle_count,
+            'distinct_onset_events': scene_count,
+            'added_obstacle_distinct_onset_events': obstacle_count,
+            'physics_steps': self.physics_steps,
+            'inspections_by_phase': dict(self.inspections),
+            'physics_contact_samples': self.samples['physics'],
+            'initial_contact_samples': self.samples['initial'],
+            'endpoint_contact_samples': self.samples['endpoint'],
+            'allowed_table_support_samples_by_phase': dict(self.table_support_samples),
+            'allowed_contacts_by_reason': deepcopy(self._allowed),
+            'subthreshold_contact_samples_by_phase': dict(self._subthreshold_contact_samples),
+            'ignored_same_owner_contact_samples_by_phase': dict(self._ignored_same_owner),
+            'colliding_pairs': pairs,
+            'onset_events': deepcopy(self.events),
+            'max_penetration_m': self.max_penetration_m,
+            'max_forbidden_force_n': self.max_forbidden_force_n,
+            'max_obstacle_force_n': self.max_obstacle_force_n,
+            'obstacle_max_displacement_m': obs_motion.get('max_horizontal_displacement_m', 0.0),
+            'obstacle_max_rotation_deg': obs_motion.get('max_rotation_deg', 0.0),
+            'distractor_max_displacement_m': distractor_max_disp,
+            'distractor_max_rotation_deg': distractor_max_rot,
+            'displaced_distractors': displaced_distractors,
+            'force_threshold_n': self.force_threshold_n,
+            'displacement_threshold_m': self.displacement_threshold_m,
+            'rotation_threshold_deg': self.rotation_threshold_deg,
+            'container_displacement_limit_m': self.container_displacement_limit_m,
+            'container_tilt_limit_deg': self.container_tilt_limit_deg,
+            'scope_exclusions': ['same-owner contacts, including robot self-contact and internal fixture mechanics'],
+        }
+
+    def result(self, *, raw_goal_success):
+        if type(raw_goal_success) is not bool:
+            raise TypeError('raw_goal_success must be a bool from LIBERO check_success()')
+        snap = self.snapshot()
+        return {
+            'raw_goal_success': raw_goal_success,
+            'collision_free_success': bool(raw_goal_success and snap['scene_collision_free']),
+            **snap,
+        }
 
 
 def _nonneg_int(row, primary_key, fallback_key):
@@ -528,22 +764,46 @@ def _aggregate_group(rows):
     if not rows:
         raise ValueError('Cannot summarize an empty episode list')
     success_count = 0
+    cf_success_count = 0
+    scene_coll_episodes = 0
+    obstacle_coll_episodes = 0
     obstacle_collisions = 0
     scene_collisions = 0
     succ_calls = []
     succ_time_s = []
+    coll_forces = []
+    obs_displacements = []
+
     for row in rows:
         goal = row.get('raw_goal_success')
         if type(goal) is not bool:
             raise TypeError('Each episode record must contain a bool raw_goal_success')
-        obstacle_collisions += _nonneg_int(
+        obs_cnt = _nonneg_int(
             row, 'added_obstacle_collision_count', 'added_obstacle_distinct_onset_events'
         )
-        scene_collisions += _nonneg_int(
+        sc_cnt = _nonneg_int(
             row, 'scene_collision_count', 'distinct_onset_events'
         )
+        obstacle_collisions += obs_cnt
+        scene_collisions += sc_cnt
+
+        sc_free = row['scene_collision_free'] if 'scene_collision_free' in row else (sc_cnt == 0)
+        obs_free = row['added_obstacle_collision_free'] if 'added_obstacle_collision_free' in row else (obs_cnt == 0)
+        if not sc_free:
+            scene_coll_episodes += 1
+            fn = row.get('max_forbidden_force_n')
+            if fn is not None and float(fn) > 0:
+                coll_forces.append(float(fn))
+        if not obs_free:
+            obstacle_coll_episodes += 1
+            od = row.get('obstacle_max_displacement_m')
+            if od is not None:
+                obs_displacements.append(float(od))
+
         if goal:
             success_count += 1
+            if sc_free:
+                cf_success_count += 1
             calls = row.get('model_calls', row.get('calls'))
             if calls is not None:
                 if isinstance(calls, bool) or not isinstance(calls, Real) or not math.isfinite(float(calls)) or float(calls) < 0:
@@ -554,13 +814,26 @@ def _aggregate_group(rows):
                 if isinstance(ctrl_s, bool) or not isinstance(ctrl_s, Real) or not math.isfinite(float(ctrl_s)) or float(ctrl_s) < 0:
                     raise ValueError('control_time_s must be a finite nonnegative number')
                 succ_time_s.append(float(ctrl_s))
+
+    n = len(rows)
     summary = {
-        'episode_count': len(rows),
+        'episode_count': n,
         'success_count': success_count,
-        'success_rate': success_count / len(rows),
+        'success_rate': success_count / n,
+        'collision_free_success_count': cf_success_count,
+        'collision_free_success_rate': cf_success_count / n,
+        'scene_collision_episode_count': scene_coll_episodes,
+        'scene_collision_episode_rate': scene_coll_episodes / n,
+        'added_obstacle_collision_episode_count': obstacle_coll_episodes,
+        'added_obstacle_collision_episode_rate': obstacle_coll_episodes / n,
         'added_obstacle_collision_count': obstacle_collisions,
         'scene_collision_count': scene_collisions,
     }
+    if coll_forces or obs_displacements:
+        summary['collision_severity'] = {
+            'max_forbidden_force_n': _optional_stats(coll_forces),
+            'obstacle_max_displacement_m': _optional_stats(obs_displacements),
+        }
     if succ_calls:
         summary['successful_model_calls'] = _optional_stats(succ_calls)
     if succ_time_s:
@@ -569,14 +842,7 @@ def _aggregate_group(rows):
 
 
 def summarize_suite(records):
-    """Aggregate task success and decoupled total collision counts over a suite.
-
-    Collision counts (``added_obstacle_collision_count`` and
-    ``scene_collision_count``) are summed across *all* evaluated episodes in each
-    task and across the suite, independent of ``raw_goal_success``. Efficiency
-    metrics (``model_calls`` and ``control_time_s``), when supplied on episode
-    records, are summarized over successful episodes only.
-    """
+    """Aggregate task success, collision-free success, episode collision rates, and severity."""
     rows = list(records)
     if not rows:
         raise ValueError('Expected at least one episode result record')
@@ -594,7 +860,7 @@ def summarize_suite(records):
                 raise ValueError('Optional task key must be a nonempty string')
             by_task[task].append(row)
     result = {
-        'metric_version': SCENE_METRIC_VERSION,
+        'metric_version': METRIC_VERSION,
         'collision_independent_of_success': True,
         'suite': _aggregate_group(rows),
     }

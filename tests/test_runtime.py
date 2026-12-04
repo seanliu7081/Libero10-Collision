@@ -225,12 +225,18 @@ def test_summarize_suite_decouples_collision_counts_from_success():
         },
     ]
     summary = summarize_suite(records)
-    assert summary["metric_version"] == "scene-contact-v2"
+    assert summary["metric_version"] == "scene-contact-v3"
     assert summary["collision_independent_of_success"] is True
     suite = summary["suite"]
     assert suite["episode_count"] == 4
     assert suite["success_count"] == 2
     assert suite["success_rate"] == pytest.approx(0.5)
+    assert suite["collision_free_success_count"] == 1
+    assert suite["collision_free_success_rate"] == pytest.approx(0.25)
+    assert suite["scene_collision_episode_count"] == 3
+    assert suite["scene_collision_episode_rate"] == pytest.approx(0.75)
+    assert suite["added_obstacle_collision_episode_count"] == 1
+    assert suite["added_obstacle_collision_episode_rate"] == pytest.approx(0.25)
     # Collisions from both successful and failed episodes are summed together.
     assert suite["added_obstacle_collision_count"] == 1
     assert suite["scene_collision_count"] == 4
