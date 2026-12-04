@@ -89,8 +89,12 @@ hold. These source properties are preserved in the runtime scenes.
 
 ## Evaluation
 
-The current metric is `scene-contact-v2`, provided by `SceneCollisionMonitor` and
-aggregated across tasks/suites with `summarize_suite`. Report calibrated LIBERO
+The current metric is `scene-contact-v3`, provided by `SceneCollisionMonitorV3` (contact
+spells counted by >= 2 mm penetration, >= 1 N force for more than 5 substeps, or > 10 mm /
+10 degrees of movement they cause; see docs/EVALUATION.md), with `upright-v1`
+(`UprightTracker`, `release_and_judge`) and aggregated across tasks/suites with
+`summarize_suite`. The rules below describe `scene-contact-v2`, whose exemptions v3 reuses
+with the changes listed in docs/EVALUATION.md. Report calibrated LIBERO
 goal success (`raw_goal_success`) independently from total added-obstacle
 collision count (`added_obstacle_collision_count`) and total scene collision
 count (`scene_collision_count`), summed across all evaluated episodes in each

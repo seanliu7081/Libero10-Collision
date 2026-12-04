@@ -15,18 +15,16 @@
     "intended_contact_tolerance_m": 0.002,
     "legacy_monitor": "AddedObstacleCollisionMonitor",
     "legacy_version": "added-obstacle-contact-v1",
-    "monitor": "SceneCollisionMonitor",
+    "monitor": "SceneCollisionMonitorV3",
     "plate_ontop_center_radius_m": 0.05,
-    "t06_plate_right_region_ranges": [
-      0.02,
-      0.05,
-      0.26,
-      0.27
-    ],
+    "previous_monitor": "SceneCollisionMonitor",
+    "previous_version": "scene-contact-v2",
     "report_separately": [
       "raw_goal_success",
+      "success_upright",
       "added_obstacle_collision_count",
-      "scene_collision_count"
+      "scene_collision_count",
+      "door_drawer_push_count"
     ],
     "scope": "scene_inter_object",
     "scope_exclusions": [
@@ -34,7 +32,35 @@
     ],
     "suite_aggregator": "summarize_suite",
     "support_normal_limit_degrees": 35,
-    "version": "scene-contact-v2"
+    "t05_caddy_back_region_lowered_m": 0.02,
+    "t06_plate_right_region_ranges": [
+      0.02,
+      0.05,
+      0.26,
+      0.27
+    ],
+    "upright": {
+      "exempt": "objects inside a basket contain region",
+      "fall_deg": 45.0,
+      "module": "libero10_collision.upright",
+      "release_and_settle": "after raw_goal_success: open 0.5 s, raise the hand ~10 cm in 1 s, hold 2 s (OSC_POSE, 20 Hz)",
+      "success_upright": "raw_goal_success and no goal target or other movable object fallen",
+      "upright_pose": "each object's settled start orientation",
+      "version": "upright-v1"
+    },
+    "v3_spell_rule": {
+      "counts_if_any": [
+        "penetration >= 0.002 m",
+        "more than 5 substeps and contact normal force >= 1.0 N",
+        "more than 5 substeps and a hit body moved > 0.010 m or > 10 degrees (until 0.5 s after the spell)"
+      ],
+      "destination_support_depth_m": 0.005,
+      "door_drawer_push": "robot spell that touched only a fixture's jointed parts; counted and flagged",
+      "finger_target_exemption": "only if both fingers hold that target at some point of the same spell",
+      "fingertip_tabletop_contact": "exempt",
+      "spell_gap_substeps": 25
+    },
+    "version": "scene-contact-v3"
   },
   "name": "Libero10-Collision",
   "protocol": "GENERATION_PROTOCOL.md",
@@ -402,5 +428,5 @@
     }
   ],
   "validation_scope": "Frozen scenes with authoring-time individual grasp/lift and fixture-actuation checks. Full placement, sequential task completion and policy success remain untested.",
-  "version": "1.0.0"
+  "version": "1.1.0"
 }

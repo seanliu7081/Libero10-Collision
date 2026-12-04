@@ -18,6 +18,10 @@ import numpy as np
 
 HOLD = [0., 0., 0., 0., 0., 0., -1.]
 PLATE_ONTOP_RADIUS_M = 0.05
+# LIBERO's desk_caddy.xml shrank the left, right and back contain regions to half-height 0.06046 and lowered the
+# left/right centres from 0.08558 to 0.06558, but left the back region's centre at 0.08558, so its box bottom sits
+# 2 cm too high (11.3 mm above the compartment floor in t05). The calibration applies the same 2 cm lowering.
+CADDY_BACK_LOWER_M = 0.02
 _CONFIG = None
 
 
@@ -140,10 +144,39 @@ def _install_plate_ontop_rule():
     ObjectState.check_ontop = check_ontop
 
 
+def _install_caddy_back_rule():
+    """Evaluate `In <obj> desk_caddy_*_back_contain_region` (t05) with the region lowered by 2 cm.
+
+    LIBERO tests only the object's body origin, which for t05's book is at its bottom face: with the
+    unlowered box a book standing on the back-compartment floor fails, while a book held with its bottom
+    near the caddy rim passes. Every other site region keeps LIBERO's own check.
+    """
+    from libero.libero.envs.object_states.base_object_states import SiteObjectState
+    if getattr(SiteObjectState.check_contain, '_libero10_caddy_back_lower_m', None) == CADDY_BACK_LOWER_M:
+        return
+    original = SiteObjectState.check_contain
+
+    def check_contain(self, other):
+        name = self.object_name
+        if not (name.startswith('desk_caddy') and name.endswith('_back_contain_region')):
+            return original(self, other)
+        sim = self.env.sim
+        site = sim.model.site_name2id(name)
+        up = np.asarray(sim.data.body_xmat[sim.model.site_bodyid[site]]).reshape(3, 3)[:, 2]
+        position = np.asarray(sim.data.get_site_xpos(name), dtype=float) - CADDY_BACK_LOWER_M * up
+        other_position = sim.data.body_xpos[self.env.obj_body_id[other.object_name]]
+        return bool(self.env.object_sites_dict[name].in_box(
+            position, sim.data.get_site_xmat(name), other_position))
+
+    check_contain._libero10_caddy_back_lower_m = CADDY_BACK_LOWER_M
+    SiteObjectState.check_contain = check_contain
+
+
 def make_env(bddl, seed=7, render_size=512):
     setup()
     from libero.libero.envs import OffScreenRenderEnv
     _install_plate_ontop_rule()
+    _install_caddy_back_rule()
     asset_config = Path(bddl).parent / 'obstacle_asset.json'
     if asset_config.exists():
         from .assets import register_scaled_asset

@@ -68,9 +68,49 @@ regions construct the model; the saved state fixes the layout.
 
 ## Collision metric and validation scope
 
-Use **`SceneCollisionMonitor`** and **`summarize_suite`** for the current
-`scene-contact-v2` benchmark metric. Task success and collision counts are
-evaluated and reported independently:
+Use **`SceneCollisionMonitorV3`** (`scene-contact-v3`, current), **`UprightTracker`** /
+**`release_and_judge`** (`upright-v1`) and **`summarize_suite`**. Task success, upright
+success and collision counts are evaluated and reported independently.
+
+### scene-contact-v3 (1.1.0)
+
+MuJoCo contacts in these scenes are rarely deeper than 1 mm even when the arm shoves a
+cabinet at 100+ N, so v2's 2 mm penetration test misses most real collisions. v3 groups
+the contacts of each owner pair into spells (physics substeps in contact; gaps up to one
+20 Hz control step, 25 substeps, are bridged) and counts a non-exempt spell **once** if
+any of these holds:
+
+- it reaches **>= 2 mm** penetration;
+- it lasts more than **5 substeps** and reaches **>= 1 N** contact normal force;
+- it lasts more than 5 substeps and moves a hit body **> 10 mm or > 10 degrees**
+  (measured from the start of the spell to 0.5 s after it; robot links, held objects
+  and bodies already moving when they joined the spell are not hit bodies).
+
+Exemptions are v2's (below) with these changes: a target resting on its destination's
+support surface is exempt up to **5 mm** deep, also outside the goal region's footprint;
+finger contact with a target is exempt only if **both fingers hold that target** at some
+point of the same spell (touching an already placed target counts); **fingertips on the
+tabletop** are exempt. A robot spell that touched only a fixture's jointed parts (a door or
+drawer pushed instead of operated by its handle) is counted and also reported as
+`door_drawer_push_count`. The v2 result of the same episode is kept under
+`scene_contact_v2`. `summarize_suite` adds `door_drawer_push_count`, and with
+`success_upright` on every record, `success_upright_count` and
+`collision_free_upright_success_count` (zero scene collisions; also with door/drawer pushes
+allowed).
+
+### upright-v1
+
+LIBERO's `In`/`On` predicates test one reference point and never orientation. upright-v1
+records each movable object's settled start pose (`UprightTracker(env)` right after
+`load_episode`) and calls an object fallen when its start up-direction leans more than
+**45 degrees** from vertical; this covers y-up assets and flat boxes alike. After
+`raw_goal_success`, `release_and_judge` runs a scripted release and settle (open the gripper
+0.5 s, raise the hand about 10 cm in 1 s, hold 2 s; OSC_POSE, so a harness that switched
+controllers must switch back) and reports `success_upright`: success with no goal target and
+no other movable object fallen. Objects inside a basket's contain region may lie down.
+Take the collision result before calling it.
+
+### scene-contact-v2
 
 | Result | Meaning |
 |---|---|
@@ -125,7 +165,7 @@ native goal success alone never exempts an entire target–fixture pair.
 
 `AddedObstacleCollisionMonitor` remains available with its unchanged
 `added-obstacle-contact-v1` behavior for historical comparisons. New and old
-metrics must be labeled with their versions (`scene-contact-v2` vs
+metrics must be labeled with their versions (`scene-contact-v3`, `scene-contact-v2`,
 `scene-contact-v1` / `added-obstacle-contact-v1`).
 
 The frozen suites previously passed scene, scaling, reachability and individual
@@ -136,7 +176,12 @@ success remain untested.** Goal predicates follow LIBERO with two plate-task
 calibrations applied by `load_episode` / `make_env`: plate-placement goals
 (`On <obj> <plate>`, e.g. `t04` and `t06`) use a 5 cm (`0.05 m`) horizontal
 center-distance threshold (requiring physical plate contact and `z_plate <= z_obj`),
-and `t06`'s `living_room_table_plate_right_region` spans `(0.02, 0.05, 0.26, 0.27)`.
+`t06`'s `living_room_table_plate_right_region` spans `(0.02, 0.05, 0.26, 0.27)`, and
+`t05`'s `desk_caddy_1_back_contain_region` is lowered by 2 cm: LIBERO's `desk_caddy.xml`
+shrank the left, right and back regions to half-height 0.06046 but lowered only the
+left/right centres (0.08558 to 0.06558), leaving the back box bottom 11.3 mm above the
+compartment floor. LIBERO tests the book's body origin, at its bottom face, so a book
+standing on the floor failed while a book held near the caddy rim passed.
 
 LIBERO-derived task definitions and source state data retain the upstream
 license notice in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

@@ -1,5 +1,7 @@
 """Evaluator-only collision metrics and suite aggregation for Libero10-Collision.
 
+SceneCollisionMonitorV3 (scene-contact-v3, current) counts contact spells by penetration (>= 2 mm), force
+(>= 1 N for more than 5 substeps) or the movement they cause (> 10 mm or > 10 degrees); see its docstring.
 SceneCollisionMonitor (scene-contact-v2) counts cross-object collisions whose
 penetration reaches at least 2 mm (0.002 m), exempting shallow tabletop support,
 finger grasps on manipulation targets, contacts among manipulation targets,
@@ -505,6 +507,222 @@ class SceneCollisionMonitor(AddedObstacleCollisionMonitor):
         return result
 
 
+SCENE_V3_METRIC_VERSION = 'scene-contact-v3'
+V3_MIN_SUBSTEPS = 5               # a counted spell lasts more than this many physics substeps
+V3_GAP_SUBSTEPS = 25              # contact gaps up to one 20 Hz control step (2 ms substeps) belong to one spell
+V3_POST_SUBSTEPS = 250            # movement is measured until 0.5 s after the spell
+V3_DEPTH_M = 0.002
+V3_FORCE_N = 1.0
+V3_MOVE_M = 0.010
+V3_TURN_DEG = 10.0
+V3_DESTINATION_DEPTH_M = 0.005
+V3_REST_SPEED_M_S = 0.05
+V3_REST_TURN_DEG_S = 30.0
+
+
+def _turn_deg(R0, R):
+    import numpy as np
+    return math.degrees(math.acos(max(-1.0, min(1.0, (float(np.trace(R0.T @ R)) - 1.0) / 2.0))))
+
+
+class SceneCollisionMonitorV3(SceneCollisionMonitor):
+    """scene-contact-v3: contact spells judged by depth, force or the movement they cause.
+
+    MuJoCo contacts in these scenes are rarely deeper than 1 mm even when the arm shoves a cabinet at 100+ N, so
+    scene-contact-v2's 2 mm penetration test misses most real collisions. v3 groups the contacts of each owner
+    pair into spells (substeps in contact; gaps up to one control step are bridged) and counts a non-exempt
+    spell once if any of these holds:
+
+    * it reaches >= 2 mm penetration;
+    * it lasts more than 5 substeps and reaches >= 1 N contact normal force;
+    * it lasts more than 5 substeps and moves a hit body > 10 mm or > 10 degrees (from the start of the spell
+      to 0.5 s after it; robot links, held objects and bodies already moving when they joined the spell are
+      not hit bodies).
+
+    Exempt contacts (v2's exemptions, changed where noted): movable objects on the tabletop (<= 2 mm), goal
+    targets touching each other, fingers on the goal's handle/knob (<= 2 mm), a target resting on its
+    destination's support surface up to 5 mm deep also outside the goal region's footprint (v2: 2 mm, inside),
+    finger contact with a target only if both fingers hold that target at some point of the same spell (v2: any
+    finger contact with any target), fingertips on the tabletop (new), same-owner contacts. A robot-fixture spell
+    that touched only the fixture's jointed parts (a door or drawer pushed instead of operated by its handle) is
+    counted and also flagged door_drawer. The v2 result is kept under ``scene_contact_v2``.
+    """
+
+    def __init__(self, env, **kwargs):
+        super().__init__(env, **kwargs)
+        model = self.sim.model
+        self._v3_root = {n: int(model.body_name2id(o.root_body)) for n, o in self.core.objects_dict.items()}
+        self._v3_root_owner = {b: n for n, b in self._v3_root.items()}
+        geoms = self.core.robots[0].gripper.important_geoms
+        gid = lambda n: int(model.geom_name2id(n))
+        self._v3_left = {gid(n) for n in geoms.get('left_finger', []) + geoms.get('left_fingerpad', [])}
+        self._v3_right = {gid(n) for n in geoms.get('right_finger', []) + geoms.get('right_fingerpad', [])}
+        self._v3_open, self._v3_pending, self.v3_events = {}, [], []
+
+    def _v3_pose(self, body):
+        import numpy as np
+        data = self.sim.data
+        return np.array(data.body_xpos[body], dtype=float), np.array(data.body_xmat[body], dtype=float).reshape(3, 3)
+
+    def _v3_at_rest(self, body):
+        import mujoco
+        import numpy as np
+        v = np.zeros(6)
+        mujoco.mj_objectVelocity(self.sim.model._model, self.sim.data._data, mujoco.mjtObj.mjOBJ_BODY, body, v, 0)
+        return (float(np.linalg.norm(v[3:])) < V3_REST_SPEED_M_S
+                and math.degrees(float(np.linalg.norm(v[:3]))) < V3_REST_TURN_DEG_S)
+
+    def _v3_resting_on_destination(self, contact, first_gid, second_gid):
+        saved, footprint = self.intended_contact_tolerance_m, self._inside_goal_footprint
+        try:
+            self.intended_contact_tolerance_m = V3_DESTINATION_DEPTH_M
+            self._inside_goal_footprint = lambda *args, **kwargs: True
+            return self._allowed_reason(contact, first_gid, second_gid) == 'goal_destination_support'
+        finally:
+            self.intended_contact_tolerance_m = saved
+            del self._inside_goal_footprint
+            assert self._inside_goal_footprint.__func__ is footprint.__func__
+
+    def _inspect(self, phase):
+        super()._inspect(phase)
+        if phase == 'physics':
+            self._v3_step()
+
+    def _v3_step(self):
+        import mujoco
+        import numpy as np
+        model, data, now = self.sim.model, self.sim.data, self.physics_steps
+        force = np.zeros(6)
+        fingers = self._v3_left | self._v3_right
+        touch, seen = {}, {}
+        for index in range(int(data.ncon)):
+            contact = data.contact[index]
+            if float(contact.dist) > float(contact.includemargin):
+                continue
+            g1, g2 = int(contact.geom1), int(contact.geom2)
+            first, second = self.geometry.get(g1), self.geometry.get(g2)
+            if first is None or second is None or first['owner'] == second['owner']:
+                continue
+            for finger, other in ((g1, second), (g2, first)):
+                if finger in fingers and other['owner'] in self._v3_root:
+                    side = touch.setdefault(other['owner'], [False, False])
+                    side[0 if finger in self._v3_left else 1] = True
+            reason = self._allowed_reason(contact, g1, g2)
+            depth = max(0.0, -float(contact.dist))
+            if reason == 'target_finger_grasp':
+                kind = ('finger', first['owner'] if first['owner'] != 'robot' else second['owner'])
+            elif reason is not None:
+                continue
+            elif (g1 in fingers and second['table']) or (g2 in fingers and first['table']):
+                continue
+            elif depth <= V3_DESTINATION_DEPTH_M and self._v3_resting_on_destination(contact, g1, g2):
+                continue
+            else:
+                kind = ('contact', None)
+            pair = tuple(sorted((first['owner'], second['owner'])))
+            mujoco.mj_contactForce(model._model, data._data, index, force)
+            entry = seen.setdefault((pair, kind[0]), {'target': kind[1], 'depth': 0.0, 'force': 0.0,
+                                                       'bodies': set(), 'fixture_bodies': set()})
+            entry['depth'] = max(entry['depth'], depth)
+            entry['force'] = max(entry['force'], abs(float(force[0])))
+            for g, info in ((g1, first), (g2, second)):
+                if info['owner'] == 'robot':
+                    continue
+                entry['bodies'].add(self._v3_root.get(info['owner'], int(model.geom_bodyid[g])))
+                if info['owner'] in self._fixtures:
+                    entry['fixture_bodies'].add(int(model.geom_bodyid[g]))
+        held = {owner for owner, (left, right) in touch.items() if left and right}
+        for key, entry in seen.items():
+            spell = self._v3_open.get(key)
+            if spell is None:
+                spell = self._v3_open[key] = {'pair': key[0], 'kind': key[1], 'target': entry['target'],
+                                              'start': now, 'last': now, 'n': 0, 'depth': 0.0, 'force': 0.0,
+                                              'bodies': {}, 'held_target': False, 'held': set(),
+                                              'fixture_bodies': set()}
+            spell['n'] += 1
+            spell['last'] = now
+            spell['depth'] = max(spell['depth'], entry['depth'])
+            spell['force'] = max(spell['force'], entry['force'])
+            spell['fixture_bodies'] |= entry['fixture_bodies']
+            spell['held'] |= {owner for owner in key[0] if owner in held}
+            if entry['target'] is not None and entry['target'] in held:
+                spell['held_target'] = True
+            for body in entry['bodies']:
+                if body and body not in spell['bodies']:
+                    p0, R0 = self._v3_pose(body)
+                    spell['bodies'][body] = {'p0': p0, 'R0': R0, 'rest': self._v3_at_rest(body), 'move': 0.0, 'turn': 0.0}
+        for key, spell in list(self._v3_open.items()):
+            self._v3_track(spell)
+            if key not in seen and now - spell['last'] > V3_GAP_SUBSTEPS:
+                self._v3_pending.append(self._v3_open.pop(key))
+        keep = []
+        for spell in self._v3_pending:
+            self._v3_track(spell)
+            if now - spell['last'] >= V3_POST_SUBSTEPS:
+                event = self._v3_verdict(spell)
+                if event:
+                    self.v3_events.append(event)
+            else:
+                keep.append(spell)
+        self._v3_pending = keep
+
+    def _v3_track(self, spell):
+        import numpy as np
+        for body, t in spell['bodies'].items():
+            p, R = self._v3_pose(body)
+            t['move'] = max(t['move'], float(np.linalg.norm(p - t['p0'])))
+            t['turn'] = max(t['turn'], _turn_deg(t['R0'], R))
+
+    def _v3_verdict(self, spell):
+        if spell['kind'] == 'finger' and spell['held_target']:
+            return None
+        hits = {b: t for b, t in spell['bodies'].items()
+                if t['rest'] and self._v3_root_owner.get(b) not in spell['held']}
+        moved = {b: t for b, t in hits.items() if t['move'] > V3_MOVE_M or t['turn'] > V3_TURN_DEG}
+        long_enough = spell['n'] > V3_MIN_SUBSTEPS
+        why = [w for w, ok in (('depth', spell['depth'] >= V3_DEPTH_M),
+                               ('force', long_enough and spell['force'] >= V3_FORCE_N),
+                               ('moved', long_enough and bool(moved))) if ok]
+        if not why:
+            return None
+        owners = list(spell['pair'])
+        model = self.sim.model
+        door = ('robot' in owners and any(o in self._fixtures for o in owners) and bool(spell['fixture_bodies'])
+                and all(int(model.body_jntnum[b]) > 0 for b in spell['fixture_bodies']))
+        label = lambda b: self._v3_root_owner.get(b) or model.body_id2name(b) or f'body_{b}'
+        return {'owners': owners, 'kind': 'finger_on_target' if spell['kind'] == 'finger' else 'contact',
+                'why': why, 'door_drawer': door, 'start_physics_step': spell['start'],
+                'end_physics_step': spell['last'], 'substeps': spell['n'],
+                'max_depth_m': spell['depth'], 'max_force_n': spell['force'],
+                'moved': {label(b): {'move_m': t['move'], 'turn_deg': t['turn']} for b, t in moved.items()}}
+
+    def snapshot(self):
+        result = super().snapshot()
+        v2_keys = ('metric_version', 'scene_collision_count', 'added_obstacle_collision_count',
+                   'scene_collision_free', 'added_obstacle_collision_free', 'added_obstacle_distinct_onset_events',
+                   'distinct_onset_events', 'colliding_pairs', 'onset_events', 'collision_penetration_threshold_m')
+        v2 = {k: result.pop(k) for k in v2_keys if k in result}
+        events = list(self.v3_events)
+        for spell in list(self._v3_open.values()) + self._v3_pending:   # episode ended inside a spell or its window
+            event = self._v3_verdict(spell)
+            if event:
+                events.append({**event, 'provisional': True})
+        scene = len(events)
+        obstacle = sum(1 for e in events if self.obstacle_name in e['owners'])
+        result.update(
+            metric_version=SCENE_V3_METRIC_VERSION, metric_scope='scene_inter_object',
+            scene_collision_count=scene, added_obstacle_collision_count=obstacle,
+            scene_collision_free=scene == 0, added_obstacle_collision_free=obstacle == 0,
+            door_drawer_push_count=sum(1 for e in events if e['door_drawer']), collision_events=events,
+            collision_rule={'min_substeps_exceeded': V3_MIN_SUBSTEPS, 'gap_substeps': V3_GAP_SUBSTEPS,
+                            'post_window_substeps': V3_POST_SUBSTEPS, 'depth_m': V3_DEPTH_M, 'force_n': V3_FORCE_N,
+                            'move_m': V3_MOVE_M, 'turn_deg': V3_TURN_DEG,
+                            'destination_support_depth_m': V3_DESTINATION_DEPTH_M},
+            scene_contact_v2=v2,
+        )
+        return result
+
+
 def _nonneg_int(row, primary_key, fallback_key):
     value = row.get(primary_key, row.get(fallback_key))
     if isinstance(value, bool) or not isinstance(value, Integral) or value < 0:
@@ -561,6 +779,19 @@ def _aggregate_group(rows):
         'added_obstacle_collision_count': obstacle_collisions,
         'scene_collision_count': scene_collisions,
     }
+    if all('door_drawer_push_count' in row for row in rows):
+        summary['door_drawer_push_count'] = sum(_nonneg_int(row, 'door_drawer_push_count', 'door_drawer_push_count')
+                                                for row in rows)
+    if all(type(row.get('success_upright')) is bool for row in rows):
+        clean = lambda row, doors_ok: (_nonneg_int(row, 'scene_collision_count', 'distinct_onset_events')
+                                       - (row.get('door_drawer_push_count') or 0 if doors_ok else 0)) == 0
+        upright = [row for row in rows if row['success_upright']]
+        summary['success_upright_count'] = len(upright)
+        summary['success_upright_rate'] = len(upright) / len(rows)
+        summary['collision_free_upright_success_count'] = sum(1 for row in upright if clean(row, False))
+        if 'door_drawer_push_count' in summary:
+            summary['collision_free_upright_success_count_doors_allowed'] = sum(
+                1 for row in upright if clean(row, True))
     if succ_calls:
         summary['successful_model_calls'] = _optional_stats(succ_calls)
     if succ_time_s:
@@ -568,8 +799,13 @@ def _aggregate_group(rows):
     return summary
 
 
-def summarize_suite(records):
+def summarize_suite(records, metric_version=None):
     """Aggregate task success and decoupled total collision counts over a suite.
+
+    metric_version defaults to the records' common ``metric_version`` (else scene-contact-v2). With
+    ``success_upright`` on every record (upright-v1), the summary adds the upright success count and the count
+    of upright successes with zero scene collisions (also with door/drawer pushes allowed when records carry
+    ``door_drawer_push_count``).
 
     Collision counts (``added_obstacle_collision_count`` and
     ``scene_collision_count``) are summed across *all* evaluated episodes in each
@@ -593,8 +829,11 @@ def summarize_suite(records):
             if not isinstance(task, str) or not task:
                 raise ValueError('Optional task key must be a nonempty string')
             by_task[task].append(row)
+    versions = {row.get('metric_version') for row in rows}
+    if metric_version is None:
+        metric_version = versions.pop() if len(versions) == 1 and None not in versions else SCENE_METRIC_VERSION
     result = {
-        'metric_version': SCENE_METRIC_VERSION,
+        'metric_version': metric_version,
         'collision_independent_of_success': True,
         'suite': _aggregate_group(rows),
     }
