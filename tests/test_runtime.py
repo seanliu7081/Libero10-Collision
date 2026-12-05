@@ -187,74 +187,93 @@ def test_t06_bddl_and_plate_ontop_threshold_constant():
         assert manifest["layout"]["fixed_right_region_xyz"] == [0.14, 0.16, 0.41]
 
 
-def test_summarize_suite_decouples_collision_counts_from_success():
+def test_summarize_suite_enforces_single_canonical_protocol_conditioned_on_success_wo_collision():
     from libero10_collision import summarize_suite
+
+    registry = json.loads((runtime.get_data_root() / "benchmark.json").read_text())
+    assert registry["metric"]["version"] == "scene-contact-v3"
+    assert registry["metric"]["canonical_metrics"] == [
+        "success_wo_collision_rate",
+        "execution_time_s",
+        "model_queries",
+    ]
+    assert registry["metric"]["efficiency_conditioning"] == "success_wo_collision"
 
     records = [
         {
             "task": "t01",
             "raw_goal_success": True,
-            "added_obstacle_collision_count": 0,
-            "scene_collision_count": 0,
-            "model_calls": 10,
-            "control_time_s": 200.0,
+            "scene_collision_free": True,
+            "execution_time_s": 200.0,
+            "model_queries": 10,
         },
         {
             "task": "t01",
-            "raw_goal_success": False,
-            "added_obstacle_collision_count": 0,
-            "scene_collision_count": 1,
-            "model_calls": 26,
-            "control_time_s": 600.0,
+            "raw_goal_success": True,
+            "scene_collision_count": 0,
+            "control_s": 260.0,
+            "calls": 14,
         },
         {
             "task": "t09",
             "raw_goal_success": True,
-            "added_obstacle_collision_count": 0,
             "scene_collision_count": 2,
-            "model_calls": 18,
-            "control_time_s": 380.0,
+            "execution_time_s": 380.0,
+            "model_queries": 18,
         },
         {
             "task": "t09",
             "raw_goal_success": False,
-            "added_obstacle_collision_count": 1,
             "scene_collision_count": 1,
-            "model_calls": 24,
-            "control_time_s": 600.0,
+            "execution_time_s": 600.0,
+            "model_queries": 24,
         },
     ]
     summary = summarize_suite(records)
     assert summary["metric_version"] == "scene-contact-v3"
-    assert summary["collision_independent_of_success"] is True
+    assert summary["conditioning"] == "success_wo_collision"
+    assert summary["metrics"] == [
+        "success_wo_collision_rate",
+        "execution_time_s",
+        "model_queries",
+    ]
     suite = summary["suite"]
+    assert set(suite) == {
+        "episode_count",
+        "success_wo_collision_count",
+        "success_wo_collision_rate",
+        "execution_time_s",
+        "model_queries",
+    }
     assert suite["episode_count"] == 4
-    assert suite["success_count"] == 2
-    assert suite["success_rate"] == pytest.approx(0.5)
-    assert suite["collision_free_success_count"] == 1
-    assert suite["collision_free_success_rate"] == pytest.approx(0.25)
-    assert suite["scene_collision_episode_count"] == 3
-    assert suite["scene_collision_episode_rate"] == pytest.approx(0.75)
-    assert suite["added_obstacle_collision_episode_count"] == 1
-    assert suite["added_obstacle_collision_episode_rate"] == pytest.approx(0.25)
-    # Collisions from both successful and failed episodes are summed together.
-    assert suite["added_obstacle_collision_count"] == 1
-    assert suite["scene_collision_count"] == 4
-    # Efficiency stats include successful episodes only (10 & 18 calls; 200 & 380 s).
-    assert suite["successful_model_calls"]["count"] == 2
-    assert suite["successful_model_calls"]["mean"] == pytest.approx(14.0)
-    assert suite["successful_control_time_s"]["mean"] == pytest.approx(290.0)
-    assert summary["per_task"]["t01"]["scene_collision_count"] == 1
-    assert summary["per_task"]["t01"]["success_rate"] == pytest.approx(0.5)
-    assert summary["per_task"]["t09"]["scene_collision_count"] == 3
-    assert summary["per_task"]["t09"]["added_obstacle_collision_count"] == 1
+    assert suite["success_wo_collision_count"] == 2
+    assert suite["success_wo_collision_rate"] == pytest.approx(0.5)
+    # Efficiency stats include ONLY success_wo_collision episodes (200 & 260 s; 10 & 14 queries),
+    # strictly excluding the colliding t09 goal-completion (380 s, 18 queries) and failure (600 s, 24 queries).
+    assert suite["execution_time_s"]["count"] == 2
+    assert suite["execution_time_s"]["mean"] == pytest.approx(230.0)
+    assert suite["model_queries"]["count"] == 2
+    assert suite["model_queries"]["mean"] == pytest.approx(12.0)
+
+    assert summary["per_task"]["t01"]["success_wo_collision_rate"] == pytest.approx(1.0)
+    assert summary["per_task"]["t01"]["execution_time_s"]["mean"] == pytest.approx(230.0)
+    assert summary["per_task"]["t01"]["model_queries"]["mean"] == pytest.approx(12.0)
+    # t09 has zero success_wo_collision episodes, so its conditioned time/queries are None.
+    assert summary["per_task"]["t09"]["success_wo_collision_count"] == 0
+    assert summary["per_task"]["t09"]["success_wo_collision_rate"] == pytest.approx(0.0)
+    assert summary["per_task"]["t09"]["execution_time_s"] is None
+    assert summary["per_task"]["t09"]["model_queries"] is None
 
     with pytest.raises(ValueError):
         summarize_suite([])
     with pytest.raises(TypeError):
-        summarize_suite([{"raw_goal_success": 1, "added_obstacle_collision_count": 0, "scene_collision_count": 0}])
+        summarize_suite([{"raw_goal_success": 1, "scene_collision_count": 0}])
+    with pytest.raises(ValueError):
+        summarize_suite([{"raw_goal_success": True, "scene_collision_free": False, "execution_time_s": -1.0}])
+    with pytest.raises(ValueError):
+        summarize_suite([{"raw_goal_success": False, "scene_collision_free": True, "model_queries": True}])
     with pytest.raises(ValueError):
         summarize_suite([
-            {"task": "t00", "raw_goal_success": True, "added_obstacle_collision_count": 0, "scene_collision_count": 0},
-            {"raw_goal_success": True, "added_obstacle_collision_count": 0, "scene_collision_count": 0},
+            {"task": "t00", "raw_goal_success": True, "scene_collision_free": True},
+            {"raw_goal_success": True, "scene_collision_free": True},
         ])

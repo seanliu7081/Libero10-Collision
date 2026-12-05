@@ -12,34 +12,31 @@
       "container_gripper_insertion",
       "fixture_manipulation"
     ],
-    "collision_aggregation": "episode_rates_and_severity_plus_total_onsets_independent_of_task_success",
+    "canonical_metrics": [
+      "success_wo_collision_rate",
+      "execution_time_s",
+      "model_queries"
+    ],
     "container_displacement_limit_m": 0.02,
     "container_tilt_limit_deg": 5.0,
     "displacement_threshold_m": 0.002,
+    "efficiency_conditioning": "success_wo_collision",
     "force_threshold_n": 1.0,
     "monitor": "SceneCollisionMonitor",
     "plate_ontop_center_radius_m": 0.05,
     "rotation_threshold_deg": 2.0,
-    "t06_plate_right_region_ranges": [
-      0.02,
-      0.05,
-      0.26,
-      0.27
-    ],
-    "report_separately": [
-      "raw_goal_success",
-      "collision_free_success",
-      "scene_collision_episode_count",
-      "added_obstacle_collision_episode_count",
-      "max_forbidden_force_n",
-      "obstacle_max_displacement_m"
-    ],
     "scope": "scene_inter_object",
     "scope_exclusions": [
       "same-owner contacts, including robot self-contact and internal fixture mechanics"
     ],
     "suite_aggregator": "summarize_suite",
     "support_normal_limit_degrees": 35,
+    "t06_plate_right_region_ranges": [
+      0.02,
+      0.05,
+      0.26,
+      0.27
+    ],
     "version": "scene-contact-v3"
   },
   "name": "Libero10-Collision",

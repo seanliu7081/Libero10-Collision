@@ -82,10 +82,13 @@ def test_added_obstacle_force_and_sub_newton_displacement_both_count():
             obs_init = disp_monitor._initial_object_poses["collision_obstacle_1"][0].copy()
             put(env, "collision_obstacle_1", obs_init + np.array([0.005, 0.0, 0.0]))
             disp_monitor.sample_endpoint()
-            disp_res = disp_monitor.result(raw_goal_success=True)
+            disp_res = disp_monitor.result(raw_goal_success=True, execution_time_s=12.5, model_queries=3)
         assert not disp_res["added_obstacle_collision_free"]
         assert not disp_res["scene_collision_free"]
+        assert not disp_res["success_wo_collision"]
         assert not disp_res["collision_free_success"]
+        assert disp_res["execution_time_s"] == pytest.approx(12.5)
+        assert disp_res["model_queries"] == pytest.approx(3.0)
         assert disp_res["added_obstacle_collision_count"] == 1
         assert disp_res["obstacle_max_displacement_m"] == pytest.approx(0.005, abs=1e-5)
 

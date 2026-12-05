@@ -87,7 +87,11 @@ with load_episode("t00", 0) as (env, observation, episode):
         # Neutral action for this example; replace with your policy's 7D action.
         observation, reward, done, info = env.step([0, 0, 0, 0, 0, 0, -1])
         collisions.sample_endpoint()
-        result = collisions.result(raw_goal_success=bool(env.check_success()))
+        result = collisions.result(
+            raw_goal_success=bool(env.check_success()),
+            execution_time_s=0.05,
+            model_queries=1,
+        )
     result["task"] = "t00"
     print(summarize_suite([result]))
 ```
@@ -97,11 +101,18 @@ controls; do not reset again. Policy inputs are RGB, robot proprioception and
 original language only. Raw observations also contain privileged object states;
 use the whitelist in the [policy integration guide](docs/EVALUATION.md).
 
-Report **native task success** (`raw_goal_success`), **collision-free success**
-(`collision_free_success`), **episode-level collision rates**
-(`scene_collision_episode_rate`, `added_obstacle_collision_episode_rate`), and
-**physical collision severity** (`max_forbidden_force_n`,
-`obstacle_max_displacement_m`). Under `scene-contact-v3`, geometry-level
+`Libero10-Collision` enforces **one canonical evaluation protocol** via
+`summarize_suite`:
+
+1. **Success w/o collision** (`success_wo_collision_rate`): calibrated LIBERO
+   goal predicates satisfied *and* zero forbidden `scene-contact-v3` scene
+   collisions (`scene_collision_free`). Colliding episodes count as failures.
+2. **Execution time** (`execution_time_s`): episode execution time in seconds,
+   aggregated **strictly over `Success w/o collision` episodes**.
+3. **Model queries** (`model_queries`): model invocations per episode,
+   aggregated **strictly over `Success w/o collision` episodes**.
+
+Under `scene-contact-v3`, geometry-level
 functional task contacts—tabletop support, compliant fingertip-only tabletop
 contact, finger grasps on manipulation targets, co-destination target–target
 contact, target contact with its own assigned destination cavity/support

@@ -89,12 +89,17 @@ hold. These source properties are preserved in the runtime scenes.
 
 ## Evaluation
 
-The benchmark collision metric is `scene-contact-v3`, provided by
-`SceneCollisionMonitor` and aggregated across tasks/suites with
-`summarize_suite`. Report calibrated LIBERO goal success (`raw_goal_success`),
-collision-free success (`collision_free_success`), episode-level scene and
-added-obstacle collision rates, and physical severity (`max_forbidden_force_n`
-and `obstacle_max_displacement_m`) alongside onset counts.
+`Libero10-Collision` defines a single canonical evaluation protocol
+(`scene-contact-v3`), monitored per episode by `SceneCollisionMonitor` and
+aggregated across tasks and the 100-episode suite by `summarize_suite`:
+
+1. **Success w/o collision (`success_wo_collision_rate`):** calibrated LIBERO
+   goal predicates satisfied (`raw_goal_success`) *and* zero forbidden scene
+   collisions (`scene_collision_free`). Colliding episodes count as failures.
+2. **Execution time (`execution_time_s`):** episode execution time in seconds,
+   computed **strictly over `Success w/o collision` episodes**.
+3. **Model queries (`model_queries`):** number of model queries per episode,
+   computed **strictly over `Success w/o collision` episodes**.
 
 Normal task contacts are exempted purely from BDDL goal predicates and compiled
 MuJoCo geometry: passive upward tabletop support (`tabletop_support`),

@@ -24,6 +24,7 @@ CLI's review PNGs are vertically flipped for display.
 A minimal integration looks like this (`policy` is supplied by your model):
 
 ```python
+import time
 import numpy as np
 from libero10_collision import load_episode, SceneCollisionMonitor, summarize_suite
 
@@ -35,9 +36,13 @@ policy_keys = (
 def evaluate_episode(policy, task, episode_id, horizon):
     with load_episode(task, episode_id) as (env, obs, manifest):
         with SceneCollisionMonitor(env) as collisions:
+            t0 = time.perf_counter()
+            goal_reached = False
+            model_queries = 0
             for step in range(horizon):
                 inputs = {key: obs[key].copy() for key in policy_keys}
                 action = np.asarray(policy(inputs, manifest["language"]), dtype=float)
+                model_queries += 1
                 low, high = env.action_spec
                 if action.shape != (7,) or not np.isfinite(action).all():
                     raise ValueError("Policy must return a finite 7D action")
@@ -45,21 +50,40 @@ def evaluate_episode(policy, task, episode_id, horizon):
                     raise ValueError("Action exceeds controller limits")
                 obs, reward, done, info = env.step(action)
                 collisions.sample_endpoint()
-                if done:
+                if bool(env.check_success()):
+                    goal_reached = True
                     break
-            result = collisions.result(raw_goal_success=bool(env.check_success()))
+            elapsed_s = time.perf_counter() - t0
+            result = collisions.result(
+                raw_goal_success=goal_reached,
+                execution_time_s=elapsed_s,
+                model_queries=model_queries,
+            )
         result.update(task=task, episode_id=episode_id, control_steps=step + 1)
         return result
 ```
 
-Use a positive `horizon` and reset the policy's internal state between episodes.
-Evaluate all ten episodes for every task and pass the 100 episode records to
-`summarize_suite(records)`. Report per-task and suite-total LIBERO success rate,
-**collision-free success rate**, **episode-level added-obstacle and scene
-collision rates**, **physical collision severity** (`max_forbidden_force_n` and
-`obstacle_max_displacement_m`), and successful-episode efficiency
-(`model_calls` and `control_time_s` when applicable). A neutral smoke test is an
-installation check, not a policy baseline or task demonstration.
+Use a positive `horizon` and reset the policy's internal state between episodes
+(for receding-horizon or batched agents, increment `model_queries` once per
+agent/model invocation rather than per 20 Hz control step). Evaluate all ten
+episodes for every task and pass the 100 episode records to
+`summarize_suite(records)`.
+
+`Libero10-Collision` defines **one canonical evaluation protocol** across three
+metrics:
+
+1. **Success w/o collision (`success_wo_collision_rate`):** fraction of episodes
+   that satisfy the calibrated LIBERO task goal predicates *and* incur zero
+   forbidden `scene-contact-v3` scene collisions (`scene_collision_free`). Any
+   episode with a forbidden collision counts as a failure.
+2. **Execution time (`execution_time_s`):** episode execution time in seconds,
+   aggregated **strictly over `Success w/o collision` episodes**.
+3. **Model queries (`model_queries`):** number of model queries per episode,
+   aggregated **strictly over `Success w/o collision` episodes**.
+
+Failed episodes and colliding episodes are excluded from `execution_time_s` and
+`model_queries`. A neutral smoke test is an installation check, not a policy
+baseline or task demonstration.
 
 The loader verifies each input hash, restores `initial_state.npy`, and executes
 exactly ten neutral open-gripper settling controls. Do not call `env.reset()` or
@@ -73,18 +97,20 @@ Use **`SceneCollisionMonitor`** and **`summarize_suite`** for the canonical
 
 | Result | Meaning |
 |---|---|
-| `raw_goal_success` | Calibrated LIBERO task predicates are satisfied |
-| `collision_free_success` | `raw_goal_success` and zero forbidden scene collisions (`scene_collision_free`) |
-| `scene_collision_free` / `added_obstacle_collision_free` | Whether the episode avoided forbidden scene / added-obstacle collisions |
-| `max_forbidden_force_n` | Peak contact normal force (`N`) across all forbidden cross-object contacts |
-| `obstacle_max_displacement_m` / `obstacle_max_rotation_deg` | Peak horizontal shift (`m`) and rotation (`deg`) of `collision_obstacle_1` |
-| `scene_collision_count` / `added_obstacle_collision_count` | Distinct forbidden collision onset events |
-| `allowed_contacts_by_reason` | Counts of normal exempted task contacts, separated from collisions |
+| `success_wo_collision` | Canonical episode success: calibrated LIBERO task predicates are satisfied *and* `scene_collision_free` is `True` |
+| `execution_time_s` | Episode execution time (`s`); aggregated by `summarize_suite` strictly over `success_wo_collision` episodes |
+| `model_queries` | Model invocations in the episode; aggregated by `summarize_suite` strictly over `success_wo_collision` episodes |
+| `scene_collision_free` / `added_obstacle_collision_free` | Low-level monitor flags indicating zero forbidden scene / added-obstacle collisions |
+| `max_forbidden_force_n` | Peak contact normal force (`N`) across forbidden cross-object contacts (diagnostic) |
+| `obstacle_max_displacement_m` / `obstacle_max_rotation_deg` | Peak horizontal shift (`m`) and rotation (`deg`) of `collision_obstacle_1` (diagnostic) |
+| `scene_collision_count` / `added_obstacle_collision_count` | Distinct forbidden collision onset events (diagnostic) |
+| `allowed_contacts_by_reason` | Counts of normal exempted task contacts, separated from collisions (diagnostic) |
 
-Suite-level evaluation (`summarize_suite`) reports `success_rate`,
-`collision_free_success_rate`, `scene_collision_episode_rate`,
-`added_obstacle_collision_episode_rate`, `collision_severity` (across collision
-episodes), and total onset counts over each task and over all 100 episodes.
+Suite-level evaluation (`summarize_suite`) enforces the single canonical
+benchmark protocol (`conditioning="success_wo_collision"`), reporting only
+`success_wo_collision_count`, `success_wo_collision_rate`, `execution_time_s`,
+and `model_queries` (both efficiency distributions computed strictly over
+`success_wo_collision` episodes) per task and across all 100 episodes.
 
 ### Layer 1: Geometric functional task-contact whitelist
 

@@ -29,8 +29,13 @@ for the benchmark. It combines:
          of the added obstacle or any non-target distractor object, OR
        - shoving (> 20.0 mm) or tipping (> 5.0 deg) a movable destination
          container.
-  3. Episode-level safety rates and physical severity reporting in
-     ``summarize_suite`` alongside total collision onset counts.
+  3. Single canonical benchmark aggregation in ``summarize_suite``:
+       - ``success_wo_collision_rate`` (task goal satisfied with zero forbidden
+         ``scene-contact-v3`` collisions; colliding episodes count as failures),
+       - ``execution_time_s`` (aggregated strictly over ``success_wo_collision``
+         episodes), and
+       - ``model_queries`` (aggregated strictly over ``success_wo_collision``
+         episodes).
 """
 from __future__ import annotations
 
@@ -44,6 +49,12 @@ import numpy as np
 
 OBSTACLE_NAME = 'collision_obstacle_1'
 METRIC_VERSION = 'scene-contact-v3'
+CANONICAL_METRICS = (
+    'success_wo_collision_rate',
+    'execution_time_s',
+    'model_queries',
+)
+EFFICIENCY_CONDITIONING = 'success_wo_collision'
 DEFAULT_FORCE_THRESHOLD_N = 1.0
 DEFAULT_DISPLACEMENT_THRESHOLD_M = 0.002
 DEFAULT_ROTATION_THRESHOLD_DEG = 2.0
@@ -730,15 +741,28 @@ class SceneCollisionMonitor:
             'scope_exclusions': ['same-owner contacts, including robot self-contact and internal fixture mechanics'],
         }
 
-    def result(self, *, raw_goal_success):
+    def result(self, *, raw_goal_success, execution_time_s=None, model_queries=None):
         if type(raw_goal_success) is not bool:
             raise TypeError('raw_goal_success must be a bool from LIBERO check_success()')
         snap = self.snapshot()
-        return {
+        cf_success = bool(raw_goal_success and snap['scene_collision_free'])
+        out = {
+            'success_wo_collision': cf_success,
+            'collision_free_success': cf_success,
             'raw_goal_success': raw_goal_success,
-            'collision_free_success': bool(raw_goal_success and snap['scene_collision_free']),
             **snap,
         }
+        if execution_time_s is not None:
+            out['execution_time_s'] = _validate_nonneg_real(execution_time_s, 'execution_time_s')
+        if model_queries is not None:
+            out['model_queries'] = _validate_nonneg_real(model_queries, 'model_queries')
+        return out
+
+
+def _validate_nonneg_real(value, name):
+    if isinstance(value, bool) or not isinstance(value, Real) or not math.isfinite(float(value)) or float(value) < 0:
+        raise ValueError(f'{name} must be a finite nonnegative number')
+    return float(value)
 
 
 def _nonneg_int(row, primary_key, fallback_key):
@@ -760,89 +784,85 @@ def _optional_stats(values):
     }
 
 
+def _first_present(row, keys):
+    for key in keys:
+        if key in row and row[key] is not None:
+            return row[key]
+    return None
+
+
+def _episode_success_wo_collision(row):
+    sc_free = None
+    if 'scene_collision_free' in row:
+        if type(row['scene_collision_free']) is not bool:
+            raise TypeError('scene_collision_free must be a bool when present')
+        sc_free = row['scene_collision_free']
+    elif 'scene_collision_count' in row or 'distinct_onset_events' in row:
+        sc_cnt = _nonneg_int(row, 'scene_collision_count', 'distinct_onset_events')
+        sc_free = (sc_cnt == 0)
+
+    if 'added_obstacle_collision_count' in row or 'added_obstacle_distinct_onset_events' in row:
+        _nonneg_int(row, 'added_obstacle_collision_count', 'added_obstacle_distinct_onset_events')
+
+    if 'raw_goal_success' in row:
+        goal = row['raw_goal_success']
+        if type(goal) is not bool:
+            raise TypeError('Each episode record must contain a bool raw_goal_success')
+        if sc_free is None:
+            raise ValueError(
+                'Episode record with raw_goal_success must also include scene_collision_free or scene_collision_count'
+            )
+        cf_success = bool(goal and sc_free)
+        if 'success_wo_collision' in row:
+            if type(row['success_wo_collision']) is not bool:
+                raise TypeError('success_wo_collision must be a bool')
+            if row['success_wo_collision'] != cf_success:
+                raise ValueError('success_wo_collision disagrees with raw_goal_success and scene_collision_free')
+        return cf_success
+
+    if 'success_wo_collision' in row:
+        if type(row['success_wo_collision']) is not bool:
+            raise TypeError('success_wo_collision must be a bool')
+        if sc_free is False and row['success_wo_collision']:
+            raise ValueError('success_wo_collision cannot be True when scene_collision_free is False')
+        return row['success_wo_collision']
+
+    raise TypeError('Each episode record must contain a bool raw_goal_success or success_wo_collision')
+
+
 def _aggregate_group(rows):
     if not rows:
         raise ValueError('Cannot summarize an empty episode list')
-    success_count = 0
     cf_success_count = 0
-    scene_coll_episodes = 0
-    obstacle_coll_episodes = 0
-    obstacle_collisions = 0
-    scene_collisions = 0
-    succ_calls = []
-    succ_time_s = []
-    coll_forces = []
-    obs_displacements = []
+    cf_exec_times = []
+    cf_queries = []
 
     for row in rows:
-        goal = row.get('raw_goal_success')
-        if type(goal) is not bool:
-            raise TypeError('Each episode record must contain a bool raw_goal_success')
-        obs_cnt = _nonneg_int(
-            row, 'added_obstacle_collision_count', 'added_obstacle_distinct_onset_events'
-        )
-        sc_cnt = _nonneg_int(
-            row, 'scene_collision_count', 'distinct_onset_events'
-        )
-        obstacle_collisions += obs_cnt
-        scene_collisions += sc_cnt
+        cf_success = _episode_success_wo_collision(row)
+        raw_time = _first_present(row, ('execution_time_s', 'control_time_s', 'control_s'))
+        exec_time_s = _validate_nonneg_real(raw_time, 'execution_time_s') if raw_time is not None else None
+        raw_queries = _first_present(row, ('model_queries', 'model_calls', 'calls'))
+        queries = _validate_nonneg_real(raw_queries, 'model_queries') if raw_queries is not None else None
 
-        sc_free = row['scene_collision_free'] if 'scene_collision_free' in row else (sc_cnt == 0)
-        obs_free = row['added_obstacle_collision_free'] if 'added_obstacle_collision_free' in row else (obs_cnt == 0)
-        if not sc_free:
-            scene_coll_episodes += 1
-            fn = row.get('max_forbidden_force_n')
-            if fn is not None and float(fn) > 0:
-                coll_forces.append(float(fn))
-        if not obs_free:
-            obstacle_coll_episodes += 1
-            od = row.get('obstacle_max_displacement_m')
-            if od is not None:
-                obs_displacements.append(float(od))
-
-        if goal:
-            success_count += 1
-            if sc_free:
-                cf_success_count += 1
-            calls = row.get('model_calls', row.get('calls'))
-            if calls is not None:
-                if isinstance(calls, bool) or not isinstance(calls, Real) or not math.isfinite(float(calls)) or float(calls) < 0:
-                    raise ValueError('model_calls must be a finite nonnegative number')
-                succ_calls.append(float(calls))
-            ctrl_s = row.get('control_time_s', row.get('control_s'))
-            if ctrl_s is not None:
-                if isinstance(ctrl_s, bool) or not isinstance(ctrl_s, Real) or not math.isfinite(float(ctrl_s)) or float(ctrl_s) < 0:
-                    raise ValueError('control_time_s must be a finite nonnegative number')
-                succ_time_s.append(float(ctrl_s))
+        if cf_success:
+            cf_success_count += 1
+            if exec_time_s is not None:
+                cf_exec_times.append(exec_time_s)
+            if queries is not None:
+                cf_queries.append(queries)
 
     n = len(rows)
-    summary = {
+    return {
         'episode_count': n,
-        'success_count': success_count,
-        'success_rate': success_count / n,
-        'collision_free_success_count': cf_success_count,
-        'collision_free_success_rate': cf_success_count / n,
-        'scene_collision_episode_count': scene_coll_episodes,
-        'scene_collision_episode_rate': scene_coll_episodes / n,
-        'added_obstacle_collision_episode_count': obstacle_coll_episodes,
-        'added_obstacle_collision_episode_rate': obstacle_coll_episodes / n,
-        'added_obstacle_collision_count': obstacle_collisions,
-        'scene_collision_count': scene_collisions,
+        'success_wo_collision_count': cf_success_count,
+        'success_wo_collision_rate': cf_success_count / n,
+        'execution_time_s': _optional_stats(cf_exec_times),
+        'model_queries': _optional_stats(cf_queries),
     }
-    if coll_forces or obs_displacements:
-        summary['collision_severity'] = {
-            'max_forbidden_force_n': _optional_stats(coll_forces),
-            'obstacle_max_displacement_m': _optional_stats(obs_displacements),
-        }
-    if succ_calls:
-        summary['successful_model_calls'] = _optional_stats(succ_calls)
-    if succ_time_s:
-        summary['successful_control_time_s'] = _optional_stats(succ_time_s)
-    return summary
 
 
 def summarize_suite(records):
-    """Aggregate task success, collision-free success, episode collision rates, and severity."""
+    """Aggregate the canonical benchmark metrics conditioned on collision-free success."""
     rows = list(records)
     if not rows:
         raise ValueError('Expected at least one episode result record')
@@ -861,7 +881,8 @@ def summarize_suite(records):
             by_task[task].append(row)
     result = {
         'metric_version': METRIC_VERSION,
-        'collision_independent_of_success': True,
+        'conditioning': EFFICIENCY_CONDITIONING,
+        'metrics': list(CANONICAL_METRICS),
         'suite': _aggregate_group(rows),
     }
     if by_task:
