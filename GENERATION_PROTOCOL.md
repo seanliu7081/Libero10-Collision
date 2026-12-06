@@ -101,25 +101,31 @@ aggregated across tasks and the 100-episode suite by `summarize_suite`:
 3. **Model queries (`model_queries`):** number of model queries per episode,
    computed **strictly over `Success w/o collision` episodes**.
 
-Normal task contacts are exempted purely from BDDL goal predicates and compiled
-MuJoCo geometry: passive upward tabletop support (`tabletop_support`),
-compliant fingertip-only tabletop contact (`fingertip_table_contact`, excluding
-palm/hand and arm links), original fingers grasping/releasing a goal target
+Normal task contacts are derived automatically from BDDL goal predicates and
+compiled MuJoCo kinematic trees and oriented goal `site` bounds (zero hardcoded
+geom lists): passive upward tabletop support (`tabletop_support`), compliant
+fingertip-only tabletop contact (`fingertip_table_contact`, excluding palm/hand
+and arm links), original fingers grasping/releasing a goal target
 (`target_finger_grasp`), contacts among targets sharing a destination
 (`target_object_contact`), a target contacting the interior cavity (floor, inner
-walls, and enclosed cavity ceiling) or upper support surface of its own assigned
-destination (`goal_destination_cavity`), gripper fingers/housing brushing an
-assigned open/drawer target container during insertion/release without shoving
-(`<= 20 mm`) it (`container_gripper_insertion`), and
-fingers on declared handles/knobs or fingers/hand pushing declared movable
-door/drawer panels (`fixture_manipulation`).
+walls, and enclosed cavity ceiling) or upper support surface bounded by its own
+assigned destination `site` (`goal_destination_cavity`), gripper fingers
+brushing any undisturbed (`<= 20 mm`) `in(...)` goal cavity plus hand housing on
+open-top cavities (`container_gripper_insertion`), and fingers/hand actuating
+the jointed sub-body of declared articulated goal fixtures
+(`fixture_manipulation`).
 
-All other cross-object contacts count as collisions when contact normal force
-reaches **`1.0 N` (`force_threshold_n=1.0`)** across at least **`5` consecutive
-`500 Hz` physics substeps (`10 ms`, `min_physics_substeps=5`)**, or when the
-added obstacle or any distractor is displaced horizontally past **`2 mm`
-(`0.002 m`)** or rotated past **`2 deg`**, or when a movable destination
-container is shoved horizontally past **`20 mm` (`0.020 m`)**.
+Remaining cross-object contacts use a two-tier normal-force threshold sustained
+across at least **`5` consecutive `500 Hz` physics substeps (`10 ms`,
+`min_physics_substeps=5`)**: **`1.0 N` (`force_threshold_n=1.0`)** on contacts
+involving `collision_obstacle_1`, distractors, robot arm/mount links, non-goal
+fixtures, unassigned containers/compartments, or distinct-destination targets;
+and **`15.0 N` (`fixture_impact_threshold_n=15.0`)** on compliant contacts
+between gripper fingers/hand or declared targets and articulated goal fixtures
+or the main tabletop (or hand housing brushing a target). Displacing the added
+obstacle or any distractor horizontally past **`2 mm` (`0.002 m`)** or rotating
+it past **`2 deg`**, or shoving a movable destination container horizontally
+past **`20 mm` (`0.020 m`)**, also counts as a collision.
 
 Upward support uses a 35-degree normal limit and contact-point/top-face checks.
 Displacement and rotation thresholds are checked at every physics substep, while

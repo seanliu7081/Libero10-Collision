@@ -112,20 +112,27 @@ use the whitelist in the [policy integration guide](docs/EVALUATION.md).
 3. **Model queries** (`model_queries`): model invocations per episode,
    aggregated **strictly over `Success w/o collision` episodes**.
 
-Under `scene-contact-v3`, geometry-level
-functional task contacts—tabletop support, compliant fingertip-only tabletop
-contact, finger grasps on manipulation targets, co-destination target–target
-contact, target contact with its own assigned destination cavity/support
-(including stove burners, plates, and enclosed cavity floors, walls, and
-ceilings), benign gripper contact with an undisturbed (`<= 20 mm` horizontal
-shift) open/drawer target container, and finger/hand manipulation of declared
-handles, knobs, and movable door/drawer panels—are exempted. All other
-cross-object contacts count as collisions when contact normal force reaches at
-least **1.0 N** (`force_threshold_n=1.0`, sustained across at least **5**
-consecutive `500 Hz` physics substeps = **10 ms**, `min_physics_substeps=5`), or
-when the added obstacle or any distractor is displaced horizontally past
-**2 mm** (`0.002 m`) or rotated past **2°**, or when a movable destination
-container is shoved horizontally past **20 mm** (`0.020 m`). See the [complete metric definition](docs/EVALUATION.md#collision-metric-and-validation-scope)
+Under `scene-contact-v3`, functional task contacts are derived automatically
+from BDDL goal predicates and compiled MuJoCo kinematic trees and goal `site`
+bounds (with zero hardcoded asset geom tables): passive upward tabletop support,
+compliant fingertip-only tabletop contact, finger grasps on manipulation
+targets, co-destination target–target contact, target contact with its own
+assigned destination cavity or support surface, gripper finger insertion into
+any undisturbed (`<= 20 mm` horizontal shift) `in(...)` goal cavity (plus hand
+housing on open-top cavities), and finger/hand actuation of the jointed
+sub-body of declared articulated goal fixtures (handles, knobs, doors, and
+target drawers). Remaining cross-object contacts use a two-tier physical
+consequence threshold sustained across at least **5** consecutive `500 Hz`
+physics substeps (**10 ms**, `min_physics_substeps=5`): a **1.0 N**
+(`force_threshold_n=1.0`) zero-tolerance red line on the added obstacle,
+distractors, robot arm/mount links, non-goal fixtures, unassigned
+containers/compartments, and distinct-destination targets; and a **15.0 N**
+(`fixture_impact_threshold_n=15.0`) structural impact limit on compliant
+interactions between gripper fingers/hand or declared targets and articulated
+goal fixtures or the main tabletop (or hand housing brushing a target). Any
+horizontal shift past **2 mm** (`0.002 m`) or rotation past **2°** of the added
+obstacle or any distractor, or horizontal shift past **20 mm** (`0.020 m`) of a
+movable destination container, also counts as a collision. See the [complete metric definition](docs/EVALUATION.md#collision-metric-and-validation-scope)
 for full details; the metric version is `scene-contact-v3`.
 
 ## Data and reproducibility

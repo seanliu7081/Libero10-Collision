@@ -20,6 +20,7 @@
     "container_displacement_limit_m": 0.02,
     "displacement_threshold_m": 0.002,
     "efficiency_conditioning": "success_wo_collision",
+    "fixture_impact_threshold_n": 15.0,
     "force_threshold_n": 1.0,
     "min_physics_substeps": 5,
     "monitor": "SceneCollisionMonitor",

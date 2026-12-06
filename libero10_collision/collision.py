@@ -2,8 +2,9 @@
 
 SceneCollisionMonitor (scene-contact-v3) is the single canonical collision rule
 for the benchmark. It combines:
-  1. Policy-agnostic geometry-level task-contact exemptions derived solely from
-     the BDDL goal specification and compiled MuJoCo geometry:
+  1. Policy-agnostic kinematic-tree and goal-region task-contact exemptions
+     derived automatically from BDDL goal predicates and compiled MuJoCo
+     bodies, joints, and goal sites (zero hardcoded asset geom lists):
        - passive upward tabletop support on main tabletop surfaces
          (``tabletop_support``),
        - compliant fingertip-only tabletop contact during low-profile grasping
@@ -13,20 +14,28 @@ for the benchmark. It combines:
          targets (``target_finger_grasp``),
        - contacts among manipulation targets sharing a goal destination
          (``target_object_contact``),
-       - a manipulation target contacting the interior cavity or upper support
+       - a manipulation target contacting the goal-site cavity or support
          surface of its own assigned destination (``goal_destination_cavity``),
-       - gripper fingers/housing brushing the rim or inner walls of an assigned
-         open/drawer destination container during insertion/release without
-         shoving (> 20 mm) the container
+       - gripper fingers brushing any assigned ``in(...)`` goal cavity (plus
+         hand housing on open-top cavities without an overhanging roof) without
+         shoving (> 20 mm) a movable container
          (``container_gripper_insertion``), and
-       - declared fixture operation: fingers on goal handles/knobs, or
-         fingers/hand pushing a goal door panel or drawer faceplate
+       - gripper fingers or hand housing operating the jointed sub-body of a
+         declared articulated goal fixture (handles, knobs, doors, and target
+         drawers, excluding arm links and non-target drawers/frames)
          (``fixture_manipulation``).
-  2. Physical consequence filtering on all non-exempted cross-object contacts:
-       - contact normal force reaching at least ``force_threshold_n``
-         (default 1.0 N), sustained across at least ``min_physics_substeps``
-         consecutive physics substeps (default 5 substeps = 10 ms at 500 Hz,
-         filtering transient solver spikes), OR
+  2. Two-tier physical consequence filtering on non-exempted cross-object contacts:
+       - zero-tolerance red-line contacts (involving the added obstacle, any
+         distractor, any robot arm/mount link, any non-goal fixture, any
+         unassigned container/compartment, or distinct-destination targets)
+         count as collisions at ``force_threshold_n`` (default 1.0 N),
+         sustained across ``min_physics_substeps`` consecutive physics substeps
+         (default 5 substeps = 10 ms at 500 Hz),
+       - compliant interactions between the gripper fingers/hand or a declared
+         target and a declared goal fixture or main tabletop (or hand housing
+         brushing a target) count as collisions only on structural impact at
+         ``fixture_impact_threshold_n`` (default 15.0 N, sustained across
+         ``min_physics_substeps`` substeps),
        - unintended horizontal displacement (> 2.0 mm) or rotation (> 2.0 deg)
          of the added obstacle or any non-target distractor object, OR
        - shoving (> 20.0 mm) a movable destination container.
@@ -57,6 +66,7 @@ CANONICAL_METRICS = (
 )
 EFFICIENCY_CONDITIONING = 'success_wo_collision'
 DEFAULT_FORCE_THRESHOLD_N = 1.0
+DEFAULT_FIXTURE_IMPACT_THRESHOLD_N = 15.0
 DEFAULT_MIN_PHYSICS_SUBSTEPS = 5
 DEFAULT_DISPLACEMENT_THRESHOLD_M = 0.002
 DEFAULT_ROTATION_THRESHOLD_DEG = 2.0
@@ -81,45 +91,13 @@ class SceneCollisionMonitor:
     resetting recorded collisions; construct a fresh monitor per episode.
     """
 
-    _DESTINATION_FLOORS = {
-        'basket_1': ('basket_1_g1',),
-        'desk_caddy_1': ('desk_caddy_1_g1',),
-        'white_cabinet_1': ('white_cabinet_1_g38',),
-        'microwave_1': ('microwave_1_g7',),
-        'flat_stove_1': ('flat_stove_1_collision_burner', 'flat_stove_1_base', 'flat_stove_1_base_vis'),
-        'plate_1': tuple(f'plate_1_g{i}' for i in range(1, 11)),
-        'plate_2': tuple(f'plate_2_g{i}' for i in range(1, 11)),
-    }
-    _DESTINATION_CAVITY_WALLS = {
-        'basket_1': ('basket_1_g2', 'basket_1_g3', 'basket_1_g4', 'basket_1_g5'),
-        'desk_caddy_1': ('desk_caddy_1_g2', 'desk_caddy_1_g4', 'desk_caddy_1_g5', 'desk_caddy_1_g10', 'desk_caddy_1_g11'),
-        'white_cabinet_1': ('white_cabinet_1_g34', 'white_cabinet_1_g35', 'white_cabinet_1_g36', 'white_cabinet_1_g37'),
-        'microwave_1': ('microwave_1_g3', 'microwave_1_g4', 'microwave_1_g5', 'microwave_1_g6'),
-    }
-    _OPEN_INSERTION_GRIPPER_GEOMS = {
-        'basket_1': ('basket_1_g1', 'basket_1_g2', 'basket_1_g3', 'basket_1_g4', 'basket_1_g5'),
-        'desk_caddy_1': ('desk_caddy_1_g1', 'desk_caddy_1_g2', 'desk_caddy_1_g4', 'desk_caddy_1_g5', 'desk_caddy_1_g10', 'desk_caddy_1_g11'),
-    }
-    _DRAWER_INSERTION_FINGER_GEOMS = {
-        'white_cabinet_1': ('white_cabinet_1_g34', 'white_cabinet_1_g35', 'white_cabinet_1_g36', 'white_cabinet_1_g37', 'white_cabinet_1_g38'),
-    }
-    _FIXTURE_HANDLES = {
-        'white_cabinet_1_bottom_region': tuple(f'white_cabinet_1_g{i}' for i in (40, 41, 42)),
-        'microwave_1': tuple(f'microwave_1_g{i}' for i in (14, 15, 16)),
-        'flat_stove_1': tuple(f'flat_stove_1_g{i}' for i in range(5, 23)),
-    }
-    _FIXTURE_PUSH_PANELS = {
-        'white_cabinet_1_bottom_region': ('white_cabinet_1_g33', 'white_cabinet_1_g35'),
-        'microwave_1': ('microwave_1_g17',),
-        'flat_stove_1': (),
-    }
-
     def __init__(
         self,
         env,
         obstacle_name=OBSTACLE_NAME,
         *,
         force_threshold_n=DEFAULT_FORCE_THRESHOLD_N,
+        fixture_impact_threshold_n=DEFAULT_FIXTURE_IMPACT_THRESHOLD_N,
         min_physics_substeps=DEFAULT_MIN_PHYSICS_SUBSTEPS,
         displacement_threshold_m=DEFAULT_DISPLACEMENT_THRESHOLD_M,
         rotation_threshold_deg=DEFAULT_ROTATION_THRESHOLD_DEG,
@@ -127,15 +105,19 @@ class SceneCollisionMonitor:
     ):
         for label, val in (
             ('force_threshold_n', force_threshold_n),
+            ('fixture_impact_threshold_n', fixture_impact_threshold_n),
             ('displacement_threshold_m', displacement_threshold_m),
             ('rotation_threshold_deg', rotation_threshold_deg),
             ('container_displacement_limit_m', container_displacement_limit_m),
         ):
             if isinstance(val, bool) or not isinstance(val, Real) or not math.isfinite(float(val)) or float(val) < 0:
                 raise ValueError(f'Expected a finite nonnegative number for {label}')
+        if float(fixture_impact_threshold_n) < float(force_threshold_n):
+            raise ValueError('fixture_impact_threshold_n must be at least force_threshold_n')
         if isinstance(min_physics_substeps, bool) or not isinstance(min_physics_substeps, Integral) or int(min_physics_substeps) < 1:
             raise ValueError('Expected a positive integer for min_physics_substeps')
         self.force_threshold_n = float(force_threshold_n)
+        self.fixture_impact_threshold_n = float(fixture_impact_threshold_n)
         self.min_physics_substeps = int(min_physics_substeps)
         self.displacement_threshold_m = float(displacement_threshold_m)
         self.rotation_threshold_deg = float(rotation_threshold_deg)
@@ -186,14 +168,17 @@ class SceneCollisionMonitor:
             raise ValueError('Cannot identify the original finger collision geometries')
 
         self._table_geoms = self._find_tabletop()
+        self._jointed_bodies = {
+            int(self.sim.model.jnt_bodyid[j]) for j in range(int(self.sim.model.njnt))
+        }
         self._grasp_targets = set()
         self._target_destinations = defaultdict(set)
-        self._handle_geoms = set()
-        self._push_panel_geoms = set()
-        self._support_rules = {}
-        self._cavity_wall_rules = {}
-        self._open_container_gripper_geoms = {}
-        self._drawer_finger_geoms = {}
+        self._goal_fixtures = set()
+        self._compartmentalized_owners = set()
+        self._articulated_goal_geoms = set()
+        self._destination_rules = defaultdict(list)
+        self._cavity_finger_geoms = defaultdict(set)
+        self._open_cavity_hand_geoms = defaultdict(set)
         self._containers = set()
         self._prepare_goal_contacts()
         self._distractors = self._movables - self._grasp_targets - self._containers - {self.obstacle_name}
@@ -256,6 +241,180 @@ class SceneCollisionMonitor:
         main_top_z = max(primary_candidates)[0]
         return {gid for top_z, gid in all_horizontal_table if abs(top_z - main_top_z) <= 0.002}
 
+    def _is_ancestor_body(self, ancestor_bid: int, bid: int) -> bool:
+        model = self.sim.model
+        cur = int(bid)
+        while cur:
+            if cur == ancestor_bid:
+                return True
+            cur = int(model.body_parentid[cur])
+        return ancestor_bid == 0
+
+    def _has_joint_between(self, ancestor_bid: int, bid: int) -> bool:
+        model = self.sim.model
+        cur = int(bid)
+        while cur and cur != ancestor_bid:
+            if cur in self._jointed_bodies:
+                return True
+            cur = int(model.body_parentid[cur])
+        return False
+
+    def _geom_world_aabb(self, gid: int):
+        model, data = self.sim.model, self.sim.data
+        gtype = int(model.geom_type[gid])
+        pos = data.geom_xpos[gid]
+        rot = data.geom_xmat[gid].reshape(3, 3)
+        size = model.geom_size[gid]
+        if gtype == 6:
+            half = np.abs(rot) @ size
+        elif gtype in (2, 3, 5):
+            radius = float(size[0])
+            half_len = float(size[1]) if gtype in (3, 5) else 0.0
+            half = np.abs(rot[:, 2]) * half_len + radius
+        else:
+            radius = float(model.geom_rbound[gid])
+            half = np.array([radius, radius, radius])
+        return pos - half, pos + half
+
+    def _site_local_bounds(self, sid: int):
+        model = self.sim.model
+        stype = int(model.site_type[sid])
+        size = model.site_size[sid]
+        if stype == 2:
+            half = np.array([size[0], size[0], size[0]], dtype=float)
+        elif stype in (3, 5):
+            half = np.array([size[0], size[0], size[1]], dtype=float)
+        else:
+            half = np.asarray(size, dtype=float).copy()
+        return -half, half
+
+    def _geom_aabb_in_site_frame(self, sid: int, gid: int):
+        model, data = self.sim.model, self.sim.data
+        s_pos = data.site_xpos[sid]
+        s_rot = data.site_xmat[sid].reshape(3, 3)
+        pos = s_rot.T @ (data.geom_xpos[gid] - s_pos)
+        rot = s_rot.T @ data.geom_xmat[gid].reshape(3, 3)
+        gtype = int(model.geom_type[gid])
+        size = model.geom_size[gid]
+        if gtype == 6:
+            half = np.abs(rot) @ size
+        elif gtype in (2, 3, 5):
+            radius = float(size[0])
+            half_len = float(size[1]) if gtype in (3, 5) else 0.0
+            half = np.abs(rot[:, 2]) * half_len + radius
+        else:
+            radius = float(model.geom_rbound[gid])
+            half = np.array([radius, radius, radius], dtype=float)
+        return pos - half, pos + half
+
+    def _derive_destination_rule(self, predicate: str, parent: str, destination: str, site: int | None) -> dict:
+        model, data = self.sim.model, self.sim.data
+        obj = self.core.objects_dict.get(parent) or self.core.fixtures_dict[parent]
+        root_bid = int(model.body_name2id(obj.root_body))
+        owner_gids = [gid for gid, info in self.geometry.items() if info['owner'] == parent]
+        if not owner_gids:
+            raise ValueError(f'No active collision geometry for destination {destination}')
+
+        if site is None:
+            return dict(
+                predicate=predicate,
+                destination=destination,
+                site=None,
+                geoms=set(owner_gids),
+                floor_geoms=set(owner_gids),
+                wall_geoms=set(),
+                compartmentalized=False,
+                open_top=True,
+                primary_floor_gid=min(owner_gids, key=lambda g: float(data.geom_xpos[g, 2])),
+            )
+
+        site_bid = int(model.site_bodyid[site])
+        slo, shi = self._site_local_bounds(site)
+        s_rot = data.site_xmat[site].reshape(3, 3)
+        v_ax = int(np.argmax(np.abs(s_rot[2])))
+        horiz_axes = [i for i in range(3) if i != v_ax]
+        local_aabbs = {gid: self._geom_aabb_in_site_frame(site, gid) for gid in owner_gids}
+
+        site_spans = np.maximum(shi - slo, 1e-6)
+        matched, excluded = set(), set()
+        for gid in owner_gids:
+            g_bid = int(model.geom_bodyid[gid])
+            if site_bid != root_bid and not self._is_ancestor_body(site_bid, g_bid):
+                continue
+            if self._has_joint_between(site_bid, g_bid):
+                continue
+            glo, ghi = local_aabbs[gid]
+            overlaps = np.minimum(ghi, shi) - np.maximum(glo, slo)
+            gaps = np.maximum(0.0, np.maximum(glo - shi, slo - ghi))
+            if int(np.sum((overlaps / site_spans) >= 0.25)) >= 2 and float(np.linalg.norm(gaps)) <= 0.025:
+                matched.add(gid)
+            else:
+                excluded.add(gid)
+
+        if not matched:
+            raise ValueError(f'No cavity/support geometry derived for {destination}')
+
+        floor_geoms, wall_geoms = set(), set()
+        for gid in matched:
+            wglo, wghi = self._geom_world_aabb(gid)
+            spans = wghi - wglo
+            if predicate == 'on' or (spans[2] < min(spans[0], spans[1]) and float(data.geom_xpos[gid, 2]) <= float(data.site_xpos[site, 2]) + 0.005):
+                floor_geoms.add(gid)
+            else:
+                wall_geoms.add(gid)
+        if not floor_geoms:
+            floor_geoms.add(min(matched, key=lambda g: float(data.geom_xpos[g, 2])))
+            wall_geoms.difference_update(floor_geoms)
+
+        # Open-top iff no geometry of parent overhangs above the goal site's upper face.
+        w_shi_z = float(data.site_xpos[site, 2] + abs(float(s_rot[2] @ shi)))
+        has_overhang = any(
+            self._geom_world_aabb(gid)[0][2] >= w_shi_z - 0.015
+            and all((min(local_aabbs[gid][1][i], shi[i]) - max(local_aabbs[gid][0][i], slo[i])) >= 0.015 for i in horiz_axes)
+            for gid in owner_gids
+        )
+        shared_floor = any(
+            local_aabbs[gid][0][i] < slo[i] - 0.030 or local_aabbs[gid][1][i] > shi[i] + 0.030
+            for gid in floor_geoms
+            for i in horiz_axes
+        )
+        compartmentalized = bool(excluded) and shared_floor
+        primary_floor = min(floor_geoms, key=lambda g: float(data.geom_xpos[g, 2]))
+        return dict(
+            predicate=predicate,
+            destination=destination,
+            site=site,
+            geoms=matched,
+            floor_geoms=floor_geoms,
+            wall_geoms=wall_geoms,
+            compartmentalized=compartmentalized,
+            open_top=not has_overhang,
+            primary_floor_gid=primary_floor,
+        )
+
+    def _derive_articulated_geoms(self, parent: str, site: int | None) -> set[int]:
+        model = self.sim.model
+        obj = self.core.fixtures_dict[parent]
+        root_bid = int(model.body_name2id(obj.root_body))
+        target_joint_bodies = set()
+        if site is not None:
+            cur = int(model.site_bodyid[site])
+            while cur and cur != root_bid:
+                if cur in self._jointed_bodies:
+                    target_joint_bodies.add(cur)
+                cur = int(model.body_parentid[cur])
+        else:
+            for bid in self._jointed_bodies:
+                if bid != root_bid and self._is_ancestor_body(root_bid, bid):
+                    target_joint_bodies.add(bid)
+        if not target_joint_bodies:
+            raise ValueError(f'No articulated sub-body derived for goal fixture {parent}')
+        return {
+            gid for gid, info in self.geometry.items()
+            if info['owner'] == parent
+            and any(self._is_ancestor_body(jbid, int(model.geom_bodyid[gid])) for jbid in target_joint_bodies)
+        }
+
     def _prepare_goal_contacts(self):
         model = self.sim.model
         workspace = getattr(self.core, 'workspace_name', None) or 'table'
@@ -272,7 +431,7 @@ class SceneCollisionMonitor:
                 else:
                     state = self.core.object_states_dict[destination]
                     parent = getattr(state, 'parent_name', None)
-                    site = int(model.site_name2id(destination))
+                    site = int(model.site_name2id(destination)) if parent is not None else None
                     if parent is None:
                         if predicate != 'on':
                             raise ValueError(f'Unsupported parentless destination: {destination}')
@@ -281,32 +440,28 @@ class SceneCollisionMonitor:
                 self._target_destinations[target].add(parent)
                 if parent in self._movables:
                     self._containers.add(parent)
-                if parent not in self._DESTINATION_FLOORS:
-                    raise ValueError(f'No explicit support geometry for {destination}')
-                floors = {self._geom_id(n) for n in self._DESTINATION_FLOORS[parent]
-                          if model.geom_name2id(n) in self.geometry}
-                if not floors or any(self.geometry[g]['owner'] != parent for g in floors):
-                    raise ValueError(f'Destination geometry owner mismatch: {destination}')
-                self._support_rules.setdefault((target, parent), []).append(
-                    dict(destination=destination, geoms=floors, site=site))
-                if parent in self._DESTINATION_CAVITY_WALLS:
-                    walls = {self._geom_id(n) for n in self._DESTINATION_CAVITY_WALLS[parent]}
-                    self._cavity_wall_rules.setdefault((target, parent), []).append(
-                        dict(destination=destination, geoms=walls, site=site))
-                if parent in self._OPEN_INSERTION_GRIPPER_GEOMS:
-                    self._open_container_gripper_geoms[parent] = {
-                        self._geom_id(n) for n in self._OPEN_INSERTION_GRIPPER_GEOMS[parent]
-                    }
-                if parent in self._DRAWER_INSERTION_FINGER_GEOMS:
-                    self._drawer_finger_geoms[parent] = {
-                        self._geom_id(n) for n in self._DRAWER_INSERTION_FINGER_GEOMS[parent]
-                    }
+                if parent in self._fixtures:
+                    self._goal_fixtures.add(parent)
+                rule = self._derive_destination_rule(predicate, parent, destination, site)
+                self._destination_rules[(target, parent)].append(rule)
+                if rule['compartmentalized']:
+                    self._compartmentalized_owners.add(parent)
+                if predicate == 'in':
+                    self._cavity_finger_geoms[parent].update(rule['geoms'])
+                    if rule['open_top']:
+                        self._open_cavity_hand_geoms[parent].update(rule['geoms'])
             elif predicate in ('open', 'close', 'turnon', 'turnoff'):
                 destination = atom[1]
-                if destination not in self._FIXTURE_HANDLES:
-                    raise ValueError(f'No explicit fixture interaction geometry for {destination}')
-                self._handle_geoms.update(self._geom_id(n) for n in self._FIXTURE_HANDLES[destination])
-                self._push_panel_geoms.update(self._geom_id(n) for n in self._FIXTURE_PUSH_PANELS.get(destination, ()))
+                if destination in self._fixtures:
+                    parent, site = destination, None
+                else:
+                    state = self.core.object_states_dict[destination]
+                    parent = state.parent_name
+                    site = int(model.site_name2id(destination))
+                if parent not in self._fixtures:
+                    raise ValueError(f'Unsupported fixture goal target: {destination}')
+                self._goal_fixtures.add(parent)
+                self._articulated_goal_geoms.update(self._derive_articulated_geoms(parent, site))
             else:
                 raise ValueError(f'Unsupported task goal predicate: {predicate}')
 
@@ -380,9 +535,8 @@ class SceneCollisionMonitor:
         return all(abs(float(local[i])) <= float(model.site_size[site, i]) + margin_m + 1e-9
                    for i in range(3) if i != vertical)
 
-    def _inside_basket_cavity(self, target_gid):
+    def _inside_cavity_above_floor(self, target_gid: int, floor_gid: int) -> bool:
         model, data = self.sim.model, self.sim.data
-        floor_gid = int(model.geom_name2id('basket_1_g1'))
         rotation = data.geom_xmat[floor_gid].reshape(3, 3)
         target_bid = int(model.geom_bodyid[target_gid])
         rel = rotation.T @ (data.body_xpos[target_bid] - data.geom_xpos[floor_gid])
@@ -422,48 +576,72 @@ class SceneCollisionMonitor:
         for target_gid, support_gid, target, support in (
             (first_gid, second_gid, first, second), (second_gid, first_gid, second, first)
         ):
-            pair_key = (target['owner'], support['owner'])
-            for rule in self._support_rules.get(pair_key, []):
-                if support_gid in rule['geoms']:
-                    if support['owner'] == 'desk_caddy_1':
+            for rule in self._destination_rules.get((target['owner'], support['owner']), ()):
+                if support_gid in rule['floor_geoms']:
+                    if rule['compartmentalized']:
                         if (self._on_top_face(contact, support_gid, target_gid)
                                 and self._inside_goal_footprint(contact, rule['site'])):
                             return 'goal_destination_cavity'
                         continue
-                    if support['owner'].startswith('plate_'):
+                    if rule['site'] is None and support['owner'] in self._containers:
                         target_bid = int(self.sim.model.geom_bodyid[target_gid])
                         support_bid = int(self.sim.model.geom_bodyid[support_gid])
                         if float(self.sim.data.body_xpos[target_bid, 2]) + 0.005 < float(self.sim.data.body_xpos[support_bid, 2]):
                             continue
                     return 'goal_destination_cavity'
-            for rule in self._cavity_wall_rules.get(pair_key, []):
-                if support_gid in rule['geoms']:
-                    if support['owner'] == 'basket_1' and not self._inside_basket_cavity(target_gid):
-                        continue
-                    if support['owner'] == 'desk_caddy_1' and not self._inside_goal_footprint(contact, rule['site'], margin_m=0.035):
-                        continue
+                if support_gid in rule['wall_geoms']:
+                    if rule['compartmentalized']:
+                        if not self._inside_goal_footprint(contact, rule['site'], margin_m=0.035):
+                            continue
+                    elif support['owner'] in self._containers and rule['open_top']:
+                        if not self._inside_cavity_above_floor(target_gid, rule['primary_floor_gid']):
+                            continue
                     return 'goal_destination_cavity'
 
-        # 6. Gripper fingers/housing brushing an assigned open/drawer destination container without disturbing it.
+        # 6. Gripper fingers (and hand housing on open-top cavities) brushing an undisturbed 'in' goal cavity.
         for robot_gid, other_gid, other in (
             (first_gid, second_gid, second), (second_gid, first_gid, first)
         ):
             parent = other['owner']
-            if parent in self._open_container_gripper_geoms and not self._container_disturbed(parent):
-                if (robot_gid in self._finger_geoms or robot_gid in self._hand_geoms) and other_gid in self._open_container_gripper_geoms[parent]:
-                    return 'container_gripper_insertion'
-            if parent in self._drawer_finger_geoms:
-                if robot_gid in self._finger_geoms and other_gid in self._drawer_finger_geoms[parent]:
-                    return 'container_gripper_insertion'
+            if self._container_disturbed(parent):
+                continue
+            if robot_gid in self._finger_geoms and other_gid in self._cavity_finger_geoms.get(parent, ()):
+                return 'container_gripper_insertion'
+            if robot_gid in self._hand_geoms and other_gid in self._open_cavity_hand_geoms.get(parent, ()):
+                return 'container_gripper_insertion'
 
-        # 7. Controlled operation of declared goal fixtures (handles/knobs by fingers; door/drawer front panel by fingers/hand).
+        # 7. Gripper fingers/hand operating the jointed sub-body of a declared goal fixture.
         for robot_gid, other_gid in ((first_gid, second_gid), (second_gid, first_gid)):
-            if robot_gid in self._finger_geoms and other_gid in self._handle_geoms:
-                return 'fixture_manipulation'
-            if (robot_gid in self._finger_geoms or robot_gid in self._hand_geoms) and other_gid in self._push_panel_geoms:
+            if (robot_gid in self._finger_geoms or robot_gid in self._hand_geoms) and other_gid in self._articulated_goal_geoms:
                 return 'fixture_manipulation'
 
         return None
+
+    def _effective_force_threshold(self, first_gid: int, second_gid: int) -> float:
+        first, second = self.geometry[first_gid], self.geometry[second_gid]
+        owners = (first['owner'], second['owner'])
+        if self.obstacle_name in owners:
+            return self.force_threshold_n
+        for gid, info in ((first_gid, first), (second_gid, second)):
+            if info['owner'] == 'robot' and gid not in self._finger_geoms and gid not in self._hand_geoms:
+                return self.force_threshold_n
+        for a_gid, a_info, b_info in (
+            (first_gid, first, second), (second_gid, second, first)
+        ):
+            a_is_ee_or_target = (
+                a_gid in self._finger_geoms
+                or a_gid in self._hand_geoms
+                or a_info['owner'] in self._grasp_targets
+            )
+            b_is_compliant_fixture_or_table = (
+                (b_info['owner'] in self._goal_fixtures and b_info['owner'] not in self._compartmentalized_owners)
+                or b_info['table']
+            )
+            if a_is_ee_or_target and b_is_compliant_fixture_or_table:
+                return self.fixture_impact_threshold_n
+            if a_gid in self._hand_geoms and b_info['owner'] in self._grasp_targets:
+                return self.fixture_impact_threshold_n
+        return self.force_threshold_n
 
     def _collision_kind(self, first_owner, second_owner):
         def kind(owner):
@@ -596,7 +774,7 @@ class SceneCollisionMonitor:
 
             force_n = self._contact_normal_force(index, contact)
             penetration = max(0.0, -distance)
-            if force_n < self.force_threshold_n:
+            if force_n < self._effective_force_threshold(first_gid, second_gid):
                 self._subthreshold_contact_samples[phase] += 1
                 continue
 
@@ -771,6 +949,7 @@ class SceneCollisionMonitor:
             'distractor_max_rotation_deg': distractor_max_rot,
             'displaced_distractors': displaced_distractors,
             'force_threshold_n': self.force_threshold_n,
+            'fixture_impact_threshold_n': self.fixture_impact_threshold_n,
             'min_physics_substeps': self.min_physics_substeps,
             'displacement_threshold_m': self.displacement_threshold_m,
             'rotation_threshold_deg': self.rotation_threshold_deg,

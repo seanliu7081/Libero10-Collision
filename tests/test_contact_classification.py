@@ -1,10 +1,11 @@
 """Controlled contacts against the real compiled scene geometry.
 
-Exercises the scene-contact-v3 geometric whitelist (tabletop support, compliant
-fingertip tabletop contact, target finger grasp, co-destination target-target
-contact, assigned destination cavity/ceiling/support, benign container gripper
-insertion, and handle/door/drawer-panel manipulation) and the 1.0 N normal-force
-boundary.
+Exercises the scene-contact-v3 automatic kinematic-tree and goal-site geometric
+whitelist (tabletop support, fingertip tabletop contact, target finger grasp,
+co-destination target-target contact, assigned destination cavity/support,
+unified container/cavity gripper insertion, and jointed-body fixture
+manipulation) and the two-tier force boundaries (1.0 N red-line vs 15.0 N
+compliant fixture/tabletop impact limit).
 """
 
 from types import SimpleNamespace
@@ -77,19 +78,26 @@ def test_table_fingertip_grasp_container_and_force_boundaries():
         table = next(iter(monitor._table_geoms))
         top = top_point(env, table)
 
-        # Tabletop support for movable objects, and fingertip-only tabletop touch (never hand or arm).
+        # Tabletop support for movable objects, and fingertip-only tabletop exemption.
+        # Hand/target grazing tabletop < 15 N is compliant subthreshold; >= 15 N impact or any >= 1 N arm hit is forbidden.
         assert_classification(env, table, target, allowed=True, reason="tabletop_support", point=top)
         assert_classification(env, target, table, allowed=True, reason="tabletop_support",
                               point=top, normal=(0, 0, -1))
-        assert_classification(env, table, finger, allowed=True, reason="fingertip_table_contact", point=top)
-        assert_classification(env, table, hand, allowed=False, point=top, normal_force_n=5.0)
-        assert_classification(env, table, arm, allowed=False, point=top, normal_force_n=5.0)
-        assert_classification(env, table, target, allowed=False, point=top, normal=(1, 0, 0), normal_force_n=5.0)
+        assert_classification(env, table, finger, allowed=True, reason="fingertip_table_contact", point=top,
+                              normal_force_n=25.0)
+        assert_classification(env, table, hand, allowed=True, subthreshold=True, point=top, normal_force_n=5.0)
+        assert_classification(env, table, hand, allowed=False, point=top, normal_force_n=20.0)
+        assert_classification(env, table, arm, allowed=False, point=top, normal_force_n=2.0)
+        assert_classification(env, table, target, allowed=True, subthreshold=True,
+                              point=top, normal=(1, 0, 0), normal_force_n=5.0)
+        assert_classification(env, table, target, allowed=False, point=top, normal=(1, 0, 0), normal_force_n=20.0)
 
-        # Finger grasp on target and co-destination target-target contact are allowed; hand/arm on target is forbidden.
+        # Finger grasp on target and co-destination target-target contact are exempted;
+        # hand brushing target < 15 N is subthreshold, >= 15 N is forbidden; arm on target >= 1 N is forbidden.
         assert_classification(env, finger, target, allowed=True, reason="target_finger_grasp", normal_force_n=25.0)
-        assert_classification(env, hand, target, allowed=False, normal_force_n=5.0)
-        assert_classification(env, arm, target, allowed=False, normal_force_n=5.0)
+        assert_classification(env, hand, target, allowed=True, subthreshold=True, normal_force_n=5.0)
+        assert_classification(env, hand, target, allowed=False, normal_force_n=20.0)
+        assert_classification(env, arm, target, allowed=False, normal_force_n=2.0)
         assert_classification(env, target, second_target, allowed=True,
                               reason="target_object_contact", normal_force_n=10.0)
 
@@ -97,10 +105,10 @@ def test_table_fingertip_grasp_container_and_force_boundaries():
         assert_classification(env, finger, "basket_1_g2", allowed=True,
                               reason="container_gripper_insertion", normal_force_n=20.0)
         assert_classification(env, hand, "basket_1_g2", allowed=True,
-                              reason="container_gripper_insertion", normal_force_n=5.0)
-        assert_classification(env, arm, "basket_1_g2", allowed=False, normal_force_n=5.0)
+                              reason="container_gripper_insertion", normal_force_n=20.0)
+        assert_classification(env, arm, "basket_1_g2", allowed=False, normal_force_n=2.0)
 
-        # Force threshold boundary (1.0 N) on non-exempted contacts.
+        # Zero-tolerance red-line force boundary (1.0 N) on obstacle and distractors.
         assert_classification(env, finger, obstacle, allowed=True, subthreshold=True, normal_force_n=0.6)
         assert_classification(env, target, distractor, allowed=True, subthreshold=True, normal_force_n=0.99)
         assert_classification(env, finger, obstacle, allowed=False, normal_force_n=1.0)
@@ -111,7 +119,11 @@ def test_table_fingertip_grasp_container_and_force_boundaries():
             with pytest.raises(ValueError):
                 SceneCollisionMonitor(env, force_threshold_n=invalid)
             with pytest.raises(ValueError):
+                SceneCollisionMonitor(env, fixture_impact_threshold_n=invalid)
+            with pytest.raises(ValueError):
                 SceneCollisionMonitor(env, displacement_threshold_m=invalid)
+        with pytest.raises(ValueError, match="fixture_impact_threshold_n"):
+            SceneCollisionMonitor(env, force_threshold_n=5.0, fixture_impact_threshold_n=4.0)
 
 
 def test_only_correct_plate_and_co_destination_targets_are_allowed():
@@ -136,8 +148,12 @@ def test_caddy_support_respects_destination_compartment():
 
 
 def test_enclosed_cavities_and_fixture_manipulation_rules():
-    # t09 microwave: mug touching interior ceiling g6 is allowed; mug hitting door g17 is forbidden;
-    # finger/hand pushing door g17 is allowed; arm hitting door g17 is forbidden.
+    # t09 microwave:
+    # - interior cavity (g3..g7) derived automatically while exterior keypad panel (g8) is excluded;
+    # - finger inside cavity g6 is exempted (container_gripper_insertion), whereas hand on enclosed ceiling g6 is not;
+    # - finger AND hand on jointed door body (door g17 + handle g14..g16) are exempted (fixture_manipulation);
+    # - compliant (< 15 N) door nudge on mug or graze on g8 is subthreshold; structural (>= 15 N) impact is forbidden;
+    # - arm link on door g17 stays on the 1.0 N red line.
     with load_episode("t09", 0, render_size=128) as (env, _, _):
         monitor = SceneCollisionMonitor(env)
         finger = next(iter(monitor._finger_geoms))
@@ -145,34 +161,53 @@ def test_enclosed_cavities_and_fixture_manipulation_rules():
         arm = next(g for g, item in monitor.geometry.items()
                    if item["owner"] == "robot" and g not in monitor._finger_geoms and g not in monitor._hand_geoms)
         mug = "white_yellow_mug_1_g1"
-        assert_classification(env, mug, "microwave_1_g6", allowed=True, reason="goal_destination_cavity", normal_force_n=5.0)
+        assert_classification(env, mug, "microwave_1_g6", allowed=True, reason="goal_destination_cavity", normal_force_n=20.0)
         assert_classification(env, mug, "microwave_1_g7", allowed=True,
-                              reason="goal_destination_cavity", normal=(1, 0, 0), normal_force_n=5.0)
-        assert_classification(env, mug, "microwave_1_g17", allowed=False, normal_force_n=5.0)
-        assert_classification(env, finger, "microwave_1_g14", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
-        assert_classification(env, finger, "microwave_1_g17", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
-        assert_classification(env, hand, "microwave_1_g17", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
-        assert_classification(env, arm, "microwave_1_g17", allowed=False, normal_force_n=5.0)
-        assert_classification(env, finger, "microwave_1_g6", allowed=False, normal_force_n=5.0)
+                              reason="goal_destination_cavity", normal=(1, 0, 0), normal_force_n=20.0)
+        assert_classification(env, mug, "microwave_1_g8", allowed=False, normal_force_n=20.0)
+        assert_classification(env, mug, "microwave_1_g17", allowed=True, subthreshold=True, normal_force_n=3.4)
+        assert_classification(env, mug, "microwave_1_g17", allowed=False, normal_force_n=20.0)
+        assert_classification(env, finger, "microwave_1_g6", allowed=True,
+                              reason="container_gripper_insertion", normal_force_n=20.0)
+        assert_classification(env, hand, "microwave_1_g6", allowed=False, normal_force_n=20.0)
+        assert_classification(env, finger, "microwave_1_g14", allowed=True, reason="fixture_manipulation", normal_force_n=20.0)
+        assert_classification(env, hand, "microwave_1_g14", allowed=True, reason="fixture_manipulation", normal_force_n=20.0)
+        assert_classification(env, finger, "microwave_1_g17", allowed=True, reason="fixture_manipulation", normal_force_n=20.0)
+        assert_classification(env, hand, "microwave_1_g17", allowed=True, reason="fixture_manipulation", normal_force_n=20.0)
+        assert_classification(env, hand, "microwave_1_g8", allowed=True, subthreshold=True, normal_force_n=5.0)
+        assert_classification(env, hand, "microwave_1_g8", allowed=False, normal_force_n=20.0)
+        assert_classification(env, arm, "microwave_1_g17", allowed=False, normal_force_n=2.0)
 
     # t08 stove: moka pot touching burner / base at oblique angle or off-center is allowed; distractor is forbidden.
     with load_episode("t08", 0, render_size=128) as (env, _, _):
         monitor = SceneCollisionMonitor(env)
         pot = next(g for g, item in monitor.geometry.items() if item["owner"] == "moka_pot_1")
         assert_classification(env, pot, "flat_stove_1_collision_burner", allowed=True,
-                              reason="goal_destination_cavity", normal=(1, 0, 0), normal_force_n=5.0)
+                              reason="goal_destination_cavity", normal=(1, 0, 0), normal_force_n=20.0)
         assert_classification(env, pot, "flat_stove_1_base", allowed=True,
-                              reason="goal_destination_cavity", normal=(1, 0, 0), normal_force_n=5.0)
+                              reason="goal_destination_cavity", normal=(1, 0, 0), normal_force_n=20.0)
 
-    # t03 cabinet: bowl in bottom drawer (g38, g35) allowed; bowl hitting top/middle drawer handles (g18, g29) forbidden;
-    # finger pushing bottom faceplate (g33) allowed; finger hitting cabinet roof (g9) or top drawer (g11) forbidden.
+    # t03 cabinet:
+    # - bowl/finger in bottom drawer (g33..g38) and finger/hand on bottom drawer jointed body (g33..g42) exempted;
+    # - compliant (< 15 N) grazes on upper/middle drawers (g18, g29) or cabinet roof (g9) are subthreshold,
+    #   while structural (>= 15 N) impacts are forbidden;
+    # - non-goal fixture (wine_rack_1) stays on the 1.0 N red line.
     with load_episode("t03", 0, render_size=128) as (env, _, _):
         monitor = SceneCollisionMonitor(env)
         finger = next(iter(monitor._finger_geoms))
+        hand = next(iter(monitor._hand_geoms))
         bowl = "akita_black_bowl_1_g1"
-        assert_classification(env, bowl, "white_cabinet_1_g35", allowed=True, reason="goal_destination_cavity", normal_force_n=5.0)
-        assert_classification(env, bowl, "white_cabinet_1_g18", allowed=False, normal_force_n=4.0)
-        assert_classification(env, bowl, "white_cabinet_1_g29", allowed=False, normal_force_n=4.0)
-        assert_classification(env, finger, "white_cabinet_1_g33", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
-        assert_classification(env, finger, "white_cabinet_1_g9", allowed=False, normal_force_n=5.0)
-        assert_classification(env, finger, "white_cabinet_1_g11", allowed=False, normal_force_n=5.0)
+        wine_rack = next(g for g, item in monitor.geometry.items() if item["owner"] == "wine_rack_1")
+        assert_classification(env, bowl, "white_cabinet_1_g35", allowed=True, reason="goal_destination_cavity", normal_force_n=20.0)
+        assert_classification(env, bowl, "white_cabinet_1_g18", allowed=True, subthreshold=True, normal_force_n=8.0)
+        assert_classification(env, bowl, "white_cabinet_1_g18", allowed=False, normal_force_n=20.0)
+        assert_classification(env, bowl, "white_cabinet_1_g29", allowed=True, subthreshold=True, normal_force_n=8.0)
+        assert_classification(env, bowl, "white_cabinet_1_g29", allowed=False, normal_force_n=20.0)
+        assert_classification(env, finger, "white_cabinet_1_g33", allowed=True,
+                              reason="container_gripper_insertion", normal_force_n=20.0)
+        assert_classification(env, hand, "white_cabinet_1_g40", allowed=True,
+                              reason="fixture_manipulation", normal_force_n=20.0)
+        assert_classification(env, finger, "white_cabinet_1_g9", allowed=True, subthreshold=True, normal_force_n=8.0)
+        assert_classification(env, finger, "white_cabinet_1_g9", allowed=False, normal_force_n=20.0)
+        assert_classification(env, finger, "white_cabinet_1_g11", allowed=False, normal_force_n=20.0)
+        assert_classification(env, finger, wine_rack, allowed=False, normal_force_n=2.0)

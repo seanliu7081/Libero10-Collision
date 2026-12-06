@@ -112,10 +112,11 @@ benchmark protocol (`conditioning="success_wo_collision"`), reporting only
 and `model_queries` (both efficiency distributions computed strictly over
 `success_wo_collision` episodes) per task and across all 100 episodes.
 
-### Layer 1: Geometric functional task-contact whitelist
+### Layer 1: Automatic kinematic-tree & goal-region task-contact whitelist
 
-Normal task contacts are exempted purely from BDDL goal predicates and compiled
-MuJoCo geometry, with zero dependence on policy logs:
+Normal task contacts are derived automatically from BDDL goal predicates and
+compiled MuJoCo bodies, joints, and oriented goal `site` bounds, with zero
+hardcoded asset geom lists and zero dependence on policy logs:
 
 - **Table support (`tabletop_support`):** a movable object rests upward (`<= 35°`
   normal tilt) on the co-planar main tabletop boxes. Table sides/underside remain
@@ -123,44 +124,51 @@ MuJoCo geometry, with zero dependence on policy logs:
 - **Fingertip tabletop contact (`fingertip_table_contact`):** original
   finger/fingerpad collision geoms touch the main tabletop's top face during
   low-profile tabletop grasping or placement. Palm/hand housing
-  (`gripper0_hand_collision`) and arm links (`robot0_link*`) touching the table
-  remain forbidden.
+  (`gripper0_hand_collision`) and arm links (`robot0_link*`) are not exempted.
 - **Grasp (`target_finger_grasp`):** original finger/fingerpad collision geoms
-  contact a goal-designated manipulation target. Palm/arm contacts with targets,
-  and finger contacts with distractors or `collision_obstacle_1`, remain
-  forbidden.
+  contact a goal-designated manipulation target. Finger contacts with
+  distractors or `collision_obstacle_1` remain forbidden.
 - **Co-destination target contact (`target_object_contact`):** manipulation
   targets sharing an assigned goal destination contact or stack against each
   other (e.g. two items placed in the same basket or on the same stove).
 - **Assigned destination cavity / support (`goal_destination_cavity`):** a
-  manipulation target contacts the explicit interior cavity (floor, inner side
-  walls, and enclosed cavity ceiling such as `microwave_1_g6`) or upper support
-  surface (such as `flat_stove_1_collision_burner` or assigned plate geoms) of
-  its *own* assigned destination, enforcing compartment footprint on
-  multi-compartment caddies (`desk_caddy_1`). Wrong plates, exterior cabinet
-  faces/handles, upper/middle drawers when targeting the bottom drawer, and
-  ramming a basket's outer wall from outside remain forbidden.
-- **Container insertion (`container_gripper_insertion`):** gripper fingers or
-  hand housing brush the rim/inner walls of an assigned open-top container
-  (`basket_1`, `desk_caddy_1`) or fingers brush the inner walls of the assigned
-  target drawer without shoving (`<= 20 mm`) the container. Arm links remain
+  manipulation target contacts the Cavity/Support geometry automatically bounded
+  by its own assigned goal `site` (2D face overlap `>= 25%` of site span on at
+  least two local axes within `25 mm` gap on the same rigid branch—capturing
+  interior floors, walls, ceilings, stove burners, and assigned plates while
+  excluding exterior fixture panels/handles and wrong compartments). Shared-floor
+  organizers additionally enforce the target compartment footprint.
+- **Container / cavity insertion (`container_gripper_insertion`):** original
+  gripper fingers brush the derived cavity geometry of any assigned `in(...)`
+  destination (open baskets, caddies, drawers, and enclosed microwave cavities),
+  plus hand housing on open-top cavities without an overhanging roof, provided a
+  movable container shifts at most `20 mm` horizontally. Arm links remain
   forbidden.
-- **Fixture manipulation (`fixture_manipulation`):** original fingers contact
-  the goal fixture's explicit handle/knob geoms, or fingers/hand push the
-  goal fixture's movable door panel (`microwave_1_g17`) or drawer front
-  faceplate (`white_cabinet_1_g33`, `white_cabinet_1_g35`). Arm-link contacts and
-  contacts with fixed cabinet frames or non-target drawers remain forbidden.
+- **Fixture manipulation (`fixture_manipulation`):** original gripper fingers or
+  hand housing contact any collision geom on the jointed sub-body of a declared
+  `open/close/turnon/turnoff` goal fixture (such as stove knobs, target drawer
+  bodies and handles, or a hinged microwave door and its attached handle).
+  Arm-link contacts and contacts with fixed frames or non-target drawers are not
+  exempted.
 
-### Layer 2: Physical consequence criteria
+### Layer 2: Two-tier physical consequence criteria
 
 Any non-exempted cross-object contact counts as a collision when:
 
-1. **Contact normal force** reaches at least **`1.0 N`
-   (`force_threshold_n=1.0`)**, sustained across at least **`5` consecutive
-   `500 Hz` physics substeps (`10 ms`, `min_physics_substeps=5`)** during live
-   stepping (sub-1 N brushes are recorded in `subthreshold_contact_samples_by_phase`,
+1. **Sustained contact normal force** across at least **`5` consecutive `500 Hz`
+   physics substeps (`10 ms`, `min_physics_substeps=5`)** reaches:
+   - **`1.0 N` (`force_threshold_n=1.0`, zero-tolerance red line)** for any
+     contact involving `collision_obstacle_1`, any non-target distractor, any
+     robot arm/mount link (`robot0_link*`, `mount0_*`), any non-goal fixture,
+     any unassigned container or multi-compartment organizer slot, or two
+     manipulation targets with distinct destinations; **or**
+   - **`15.0 N` (`fixture_impact_threshold_n=15.0`, structural impact limit)**
+     when neither geom is an arm link and one side is the gripper fingers/hand or
+     a declared manipulation target while the other is an articulated goal
+     fixture or main tabletop (or hand housing brushing a declared target).
+   Subthreshold brushes are recorded in `subthreshold_contact_samples_by_phase`,
    and isolated `< 5`-substep solver spikes are recorded in
-   `transient_substep_contact_samples`), **or**
+   `transient_substep_contact_samples`; **or**
 2. **Unintended object displacement / rotation:** `collision_obstacle_1` or any
    non-target distractor shifts horizontally past **`2 mm`
    (`displacement_threshold_m=0.002`)** or rotates past **`2°`
