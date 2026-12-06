@@ -156,8 +156,11 @@ MuJoCo geometry, with zero dependence on policy logs:
 Any non-exempted cross-object contact counts as a collision when:
 
 1. **Contact normal force** reaches at least **`1.0 N`
-   (`force_threshold_n=1.0`)** (sub-1 N zero-consequence brushes are recorded in
-   `subthreshold_contact_samples_by_phase`), **or**
+   (`force_threshold_n=1.0`)**, sustained across at least **`5` consecutive
+   `500 Hz` physics substeps (`10 ms`, `min_physics_substeps=5`)** during live
+   stepping (sub-1 N brushes are recorded in `subthreshold_contact_samples_by_phase`,
+   and isolated `< 5`-substep solver spikes are recorded in
+   `transient_substep_contact_samples`), **or**
 2. **Unintended object displacement / rotation:** `collision_obstacle_1` or any
    non-target distractor shifts horizontally past **`2 mm`
    (`displacement_threshold_m=0.002`)** or rotates past **`2°`

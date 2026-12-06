@@ -21,6 +21,7 @@
     "displacement_threshold_m": 0.002,
     "efficiency_conditioning": "success_wo_collision",
     "force_threshold_n": 1.0,
+    "min_physics_substeps": 5,
     "monitor": "SceneCollisionMonitor",
     "plate_ontop_center_radius_m": 0.05,
     "rotation_threshold_deg": 2.0,

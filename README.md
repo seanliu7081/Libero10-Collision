@@ -121,10 +121,11 @@ ceilings), benign gripper contact with an undisturbed (`<= 20 mm` horizontal
 shift) open/drawer target container, and finger/hand manipulation of declared
 handles, knobs, and movable door/drawer panels—are exempted. All other
 cross-object contacts count as collisions when contact normal force reaches at
-least **1.0 N** (`force_threshold_n=1.0`), or when the added obstacle or any
-distractor is displaced horizontally past **2 mm** (`0.002 m`) or rotated past
-**2°**, or when a movable destination container is shoved horizontally past
-**20 mm** (`0.020 m`). See the [complete metric definition](docs/EVALUATION.md#collision-metric-and-validation-scope)
+least **1.0 N** (`force_threshold_n=1.0`, sustained across at least **5**
+consecutive `500 Hz` physics substeps = **10 ms**, `min_physics_substeps=5`), or
+when the added obstacle or any distractor is displaced horizontally past
+**2 mm** (`0.002 m`) or rotated past **2°**, or when a movable destination
+container is shoved horizontally past **20 mm** (`0.020 m`). See the [complete metric definition](docs/EVALUATION.md#collision-metric-and-validation-scope)
 for full details; the metric version is `scene-contact-v3`.
 
 ## Data and reproducibility

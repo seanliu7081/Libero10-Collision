@@ -139,6 +139,51 @@ def test_container_rocking_within_20mm_is_allowed_while_shoving_past_20mm_counts
             assert any(e.get("trigger") == "container_disturbed" for e in shoved["onset_events"])
 
 
+def test_transient_physics_substep_spikes_are_filtered_until_sustained():
+    with load_episode("t00", 0, render_size=128) as (env, _, _):
+        for bad in (0, -1, 1.5, True):
+            with pytest.raises(ValueError, match="min_physics_substeps"):
+                SceneCollisionMonitor(env, min_physics_substeps=bad)
+
+        obs_init = np.array(env.sim.data.get_joint_qpos(env.env.objects_dict["collision_obstacle_1"].joints[0])).copy()
+        target_init = np.array(env.sim.data.get_joint_qpos(env.env.objects_dict["alphabet_soup_1"].joints[0])).copy()
+
+        # A transient 3-substep (6 ms < 10 ms) force overlap that clears without displacing the obstacle is ignored.
+        overlap_pos = obs_init[:3] + np.array([0.0, 0.0, 0.05])
+        clear_pos = np.array([0.28, -0.30, 0.85])
+        with SceneCollisionMonitor(env) as monitor:
+            for step_idx in range(25):
+                put(env, "alphabet_soup_1", overlap_pos if step_idx in (4, 5, 6) else clear_pos)
+                env.sim.data.set_joint_qpos(env.env.objects_dict["collision_obstacle_1"].joints[0], obs_init)
+                env.sim.forward()
+                monitor.physics_steps += 1
+                monitor._inspect("physics")
+            monitor.sample_endpoint()
+            transient_res = monitor.result(raw_goal_success=True)
+        assert transient_res["scene_collision_free"]
+        assert transient_res["success_wo_collision"]
+        assert transient_res["transient_substep_contact_samples"] >= 3
+
+        # A sustained 5-substep (10 ms) force overlap counts as a forbidden collision.
+        env.sim.data.set_joint_qpos(env.env.objects_dict["collision_obstacle_1"].joints[0], obs_init)
+        env.sim.data.set_joint_qpos(env.env.objects_dict["alphabet_soup_1"].joints[0], target_init)
+        env.sim.forward()
+        with SceneCollisionMonitor(env) as monitor:
+            for step_idx in range(25):
+                put(env, "alphabet_soup_1", overlap_pos if 10 <= step_idx < 15 else clear_pos)
+                env.sim.data.set_joint_qpos(env.env.objects_dict["collision_obstacle_1"].joints[0], obs_init)
+                env.sim.forward()
+                monitor.physics_steps += 1
+                monitor._inspect("physics")
+            monitor.sample_endpoint()
+            sustained_res = monitor.result(raw_goal_success=True)
+        assert not sustained_res["scene_collision_free"]
+        assert not sustained_res["success_wo_collision"]
+        assert sustained_res["added_obstacle_collision_count"] == 1
+        assert sustained_res["scene_collision_count"] == 1
+        assert sustained_res["physics_contact_samples"] >= 5
+
+
 def test_monitor_preserves_dynamics_observations_and_solver_warmstart():
     trajectory = []
     with load_episode("t01", 0, render_size=128) as (env, _, _):

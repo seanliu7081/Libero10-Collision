@@ -24,7 +24,9 @@ for the benchmark. It combines:
          (``fixture_manipulation``).
   2. Physical consequence filtering on all non-exempted cross-object contacts:
        - contact normal force reaching at least ``force_threshold_n``
-         (default 1.0 N), OR
+         (default 1.0 N), sustained across at least ``min_physics_substeps``
+         consecutive physics substeps (default 5 substeps = 10 ms at 500 Hz,
+         filtering transient solver spikes), OR
        - unintended horizontal displacement (> 2.0 mm) or rotation (> 2.0 deg)
          of the added obstacle or any non-target distractor object, OR
        - shoving (> 20.0 mm) a movable destination container.
@@ -55,6 +57,7 @@ CANONICAL_METRICS = (
 )
 EFFICIENCY_CONDITIONING = 'success_wo_collision'
 DEFAULT_FORCE_THRESHOLD_N = 1.0
+DEFAULT_MIN_PHYSICS_SUBSTEPS = 5
 DEFAULT_DISPLACEMENT_THRESHOLD_M = 0.002
 DEFAULT_ROTATION_THRESHOLD_DEG = 2.0
 DEFAULT_CONTAINER_DISPLACEMENT_LIMIT_M = 0.020
@@ -117,6 +120,7 @@ class SceneCollisionMonitor:
         obstacle_name=OBSTACLE_NAME,
         *,
         force_threshold_n=DEFAULT_FORCE_THRESHOLD_N,
+        min_physics_substeps=DEFAULT_MIN_PHYSICS_SUBSTEPS,
         displacement_threshold_m=DEFAULT_DISPLACEMENT_THRESHOLD_M,
         rotation_threshold_deg=DEFAULT_ROTATION_THRESHOLD_DEG,
         container_displacement_limit_m=DEFAULT_CONTAINER_DISPLACEMENT_LIMIT_M,
@@ -129,7 +133,10 @@ class SceneCollisionMonitor:
         ):
             if isinstance(val, bool) or not isinstance(val, Real) or not math.isfinite(float(val)) or float(val) < 0:
                 raise ValueError(f'Expected a finite nonnegative number for {label}')
+        if isinstance(min_physics_substeps, bool) or not isinstance(min_physics_substeps, Integral) or int(min_physics_substeps) < 1:
+            raise ValueError('Expected a positive integer for min_physics_substeps')
         self.force_threshold_n = float(force_threshold_n)
+        self.min_physics_substeps = int(min_physics_substeps)
         self.displacement_threshold_m = float(displacement_threshold_m)
         self.rotation_threshold_deg = float(rotation_threshold_deg)
         self.container_displacement_limit_m = float(container_displacement_limit_m)
@@ -152,6 +159,9 @@ class SceneCollisionMonitor:
         self._subthreshold_contact_samples = dict.fromkeys(self.inspections, 0)
         self._ignored_same_owner = dict.fromkeys(self.inspections, 0)
         self._active_pairs = set()
+        self._physics_streaks = {}
+        self._last_endpoint_physics_step = 0
+        self._transient_substep_samples = 0
         self._displaced_counted_owners = set()
         self._last_touch_partner = {}
         self._pairs = {}
@@ -553,6 +563,7 @@ class SceneCollisionMonitor:
         self.inspections[phase] += 1
         self._update_object_motion()
         active, first_for_pair = set(), {}
+        step_pairs = {}
 
         for index in range(int(self.sim.data.ncon)):
             contact = self.sim.data.contact[index]
@@ -590,21 +601,61 @@ class SceneCollisionMonitor:
                 continue
 
             pair = tuple(sorted((first['owner'], second['owner'])))
-            active.add(pair)
-            record = self._record_pair_sample(pair, phase, first['name'], second['name'], penetration, force_n)
-            first_for_pair.setdefault(pair, dict(
-                owners=list(pair),
-                collision_kind=record['collision_kind'],
-                trigger='contact_force',
-                phase=phase,
-                physics_step=self.physics_steps,
-                geom1=first['name'],
-                geom2=second['name'],
-                distance_m=distance,
-                includemargin_m=margin,
-                normal_force_n=force_n,
-                contact_position_m=list(map(float, contact.pos)),
-            ))
+            item = step_pairs.get(pair)
+            if item is None:
+                item = dict(
+                    entries=[],
+                    event=dict(
+                        owners=list(pair),
+                        collision_kind=self._collision_kind(pair[0], pair[1]),
+                        trigger='contact_force',
+                        phase=phase,
+                        physics_step=self.physics_steps,
+                        geom1=first['name'],
+                        geom2=second['name'],
+                        distance_m=distance,
+                        includemargin_m=margin,
+                        normal_force_n=force_n,
+                        contact_position_m=list(map(float, contact.pos)),
+                    ),
+                )
+                step_pairs[pair] = item
+            item['entries'].append((first['name'], second['name'], penetration, force_n))
+
+        if phase == 'physics':
+            for pair in list(self._physics_streaks):
+                if pair not in step_pairs:
+                    ended = self._physics_streaks.pop(pair)
+                    if len(ended) < self.min_physics_substeps and pair not in self._active_pairs:
+                        self._transient_substep_samples += sum(len(x['entries']) for x in ended)
+            for pair, item in step_pairs.items():
+                streak = self._physics_streaks.setdefault(pair, [])
+                streak.append(item)
+                if pair in self._active_pairs:
+                    for first_name, second_name, penetration, force_n in item['entries']:
+                        self._record_pair_sample(pair, phase, first_name, second_name, penetration, force_n)
+                    active.add(pair)
+                elif len(streak) >= self.min_physics_substeps:
+                    for buf_item in streak:
+                        for first_name, second_name, penetration, force_n in buf_item['entries']:
+                            self._record_pair_sample(pair, 'physics', first_name, second_name, penetration, force_n)
+                    first_for_pair.setdefault(pair, streak[0]['event'])
+                    active.add(pair)
+        else:
+            live_step_boundary = (
+                phase == 'endpoint'
+                and (self.physics_steps - self._last_endpoint_physics_step) >= self.min_physics_substeps
+            )
+            if phase == 'endpoint':
+                self._last_endpoint_physics_step = self.physics_steps
+            for pair, item in step_pairs.items():
+                if live_step_boundary and pair not in self._active_pairs and pair in self._physics_streaks:
+                    # Contact began fewer than min_physics_substeps ago in live substeps; wait for sustained streak.
+                    continue
+                for first_name, second_name, penetration, force_n in item['entries']:
+                    self._record_pair_sample(pair, phase, first_name, second_name, penetration, force_n)
+                first_for_pair.setdefault(pair, item['event'])
+                active.add(pair)
 
         # Check unintended displacement/rotation on added obstacle, distractors, and containers.
         for owner in sorted({self.obstacle_name} | self._distractors):
@@ -683,6 +734,12 @@ class SceneCollisionMonitor:
             (self._object_motion[n]['max_rotation_deg'] for n in self._distractors if n in self._object_motion),
             default=0.0,
         )
+        pending_transient = sum(
+            len(x['entries'])
+            for pair, streak in self._physics_streaks.items()
+            if len(streak) < self.min_physics_substeps and pair not in self._active_pairs
+            for x in streak
+        )
         return {
             'metric_version': METRIC_VERSION,
             'metric_scope': 'scene_inter_object',
@@ -701,6 +758,7 @@ class SceneCollisionMonitor:
             'allowed_table_support_samples_by_phase': dict(self.table_support_samples),
             'allowed_contacts_by_reason': deepcopy(self._allowed),
             'subthreshold_contact_samples_by_phase': dict(self._subthreshold_contact_samples),
+            'transient_substep_contact_samples': self._transient_substep_samples + pending_transient,
             'ignored_same_owner_contact_samples_by_phase': dict(self._ignored_same_owner),
             'colliding_pairs': pairs,
             'onset_events': deepcopy(self.events),
@@ -713,6 +771,7 @@ class SceneCollisionMonitor:
             'distractor_max_rotation_deg': distractor_max_rot,
             'displaced_distractors': displaced_distractors,
             'force_threshold_n': self.force_threshold_n,
+            'min_physics_substeps': self.min_physics_substeps,
             'displacement_threshold_m': self.displacement_threshold_m,
             'rotation_threshold_deg': self.rotation_threshold_deg,
             'container_displacement_limit_m': self.container_displacement_limit_m,

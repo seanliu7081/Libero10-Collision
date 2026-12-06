@@ -115,13 +115,16 @@ fingers on declared handles/knobs or fingers/hand pushing declared movable
 door/drawer panels (`fixture_manipulation`).
 
 All other cross-object contacts count as collisions when contact normal force
-reaches **`1.0 N` (`force_threshold_n=1.0`)**, or when the added obstacle or any
-distractor is displaced horizontally past **`2 mm` (`0.002 m`)** or rotated past
-**`2 deg`**, or when a movable destination container is shoved horizontally past
-**`20 mm` (`0.020 m`)**.
+reaches **`1.0 N` (`force_threshold_n=1.0`)** across at least **`5` consecutive
+`500 Hz` physics substeps (`10 ms`, `min_physics_substeps=5`)**, or when the
+added obstacle or any distractor is displaced horizontally past **`2 mm`
+(`0.002 m`)** or rotated past **`2 deg`**, or when a movable destination
+container is shoved horizontally past **`20 mm` (`0.020 m`)**.
 
 Upward support uses a 35-degree normal limit and contact-point/top-face checks.
-The monitor observes every physics substep without temporal filtering.
+Displacement and rotation thresholds are checked at every physics substep, while
+substep contact forces require `min_physics_substeps=5` consecutive substeps to
+filter single-substep solver spikes.
 Same-owner internal contacts are excluded, including robot self-contact and
 fixture mechanics. See [README.md](README.md) and
 [docs/EVALUATION.md](docs/EVALUATION.md) for the runtime interface and result
