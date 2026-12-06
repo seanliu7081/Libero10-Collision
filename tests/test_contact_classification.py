@@ -146,12 +146,23 @@ def test_enclosed_cavities_and_fixture_manipulation_rules():
                    if item["owner"] == "robot" and g not in monitor._finger_geoms and g not in monitor._hand_geoms)
         mug = "white_yellow_mug_1_g1"
         assert_classification(env, mug, "microwave_1_g6", allowed=True, reason="goal_destination_cavity", normal_force_n=5.0)
+        assert_classification(env, mug, "microwave_1_g7", allowed=True,
+                              reason="goal_destination_cavity", normal=(1, 0, 0), normal_force_n=5.0)
         assert_classification(env, mug, "microwave_1_g17", allowed=False, normal_force_n=5.0)
         assert_classification(env, finger, "microwave_1_g14", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
         assert_classification(env, finger, "microwave_1_g17", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
         assert_classification(env, hand, "microwave_1_g17", allowed=True, reason="fixture_manipulation", normal_force_n=10.0)
         assert_classification(env, arm, "microwave_1_g17", allowed=False, normal_force_n=5.0)
         assert_classification(env, finger, "microwave_1_g6", allowed=False, normal_force_n=5.0)
+
+    # t08 stove: moka pot touching burner / base at oblique angle or off-center is allowed; distractor is forbidden.
+    with load_episode("t08", 0, render_size=128) as (env, _, _):
+        monitor = SceneCollisionMonitor(env)
+        pot = next(g for g, item in monitor.geometry.items() if item["owner"] == "moka_pot_1")
+        assert_classification(env, pot, "flat_stove_1_collision_burner", allowed=True,
+                              reason="goal_destination_cavity", normal=(1, 0, 0), normal_force_n=5.0)
+        assert_classification(env, pot, "flat_stove_1_base", allowed=True,
+                              reason="goal_destination_cavity", normal=(1, 0, 0), normal_force_n=5.0)
 
     # t03 cabinet: bowl in bottom drawer (g38, g35) allowed; bowl hitting top/middle drawer handles (g18, g29) forbidden;
     # finger pushing bottom faceplate (g33) allowed; finger hitting cabinet roof (g9) or top drawer (g11) forbidden.

@@ -110,15 +110,15 @@ palm/hand and arm links), original fingers grasping/releasing a goal target
 walls, and enclosed cavity ceiling) or upper support surface of its own assigned
 destination (`goal_destination_cavity`), gripper fingers/housing brushing an
 assigned open/drawer target container during insertion/release without shoving
-(`<= 20 mm`) or tipping (`<= 5 deg`) it (`container_gripper_insertion`), and
+(`<= 20 mm`) it (`container_gripper_insertion`), and
 fingers on declared handles/knobs or fingers/hand pushing declared movable
 door/drawer panels (`fixture_manipulation`).
 
 All other cross-object contacts count as collisions when contact normal force
 reaches **`1.0 N` (`force_threshold_n=1.0`)**, or when the added obstacle or any
 distractor is displaced horizontally past **`2 mm` (`0.002 m`)** or rotated past
-**`2 deg`**, or when a movable destination container is shoved past **`20 mm`**
-or tilted past **`5 deg`**.
+**`2 deg`**, or when a movable destination container is shoved horizontally past
+**`20 mm` (`0.020 m`)**.
 
 Upward support uses a 35-degree normal limit and contact-point/top-face checks.
 The monitor observes every physics substep without temporal filtering.

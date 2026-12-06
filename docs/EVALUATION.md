@@ -135,15 +135,16 @@ MuJoCo geometry, with zero dependence on policy logs:
 - **Assigned destination cavity / support (`goal_destination_cavity`):** a
   manipulation target contacts the explicit interior cavity (floor, inner side
   walls, and enclosed cavity ceiling such as `microwave_1_g6`) or upper support
-  surface of its *own* assigned destination (and within its compartment footprint
-  where applicable). Wrong plates, exterior cabinet faces/handles, upper/middle
-  drawers when targeting the bottom drawer, and ramming a basket's outer wall
-  from outside remain forbidden.
+  surface (such as `flat_stove_1_collision_burner` or assigned plate geoms) of
+  its *own* assigned destination, enforcing compartment footprint on
+  multi-compartment caddies (`desk_caddy_1`). Wrong plates, exterior cabinet
+  faces/handles, upper/middle drawers when targeting the bottom drawer, and
+  ramming a basket's outer wall from outside remain forbidden.
 - **Container insertion (`container_gripper_insertion`):** gripper fingers or
   hand housing brush the rim/inner walls of an assigned open-top container
   (`basket_1`, `desk_caddy_1`) or fingers brush the inner walls of the assigned
-  target drawer without shoving (`<= 20 mm`) or tipping (`<= 5°`) the container.
-  Arm links remain forbidden.
+  target drawer without shoving (`<= 20 mm`) the container. Arm links remain
+  forbidden.
 - **Fixture manipulation (`fixture_manipulation`):** original fingers contact
   the goal fixture's explicit handle/knob geoms, or fingers/hand push the
   goal fixture's movable door panel (`microwave_1_g17`) or drawer front
@@ -162,8 +163,7 @@ Any non-exempted cross-object contact counts as a collision when:
    (`displacement_threshold_m=0.002`)** or rotates past **`2°`
    (`rotation_threshold_deg=2.0`)** relative to its settled start pose, **or**
 3. **Container disturbance:** a movable destination container is shoved
-   horizontally past **`20 mm` (`container_displacement_limit_m=0.020`)** or
-   tilted past **`5°` (`container_tilt_limit_deg=5.0`)**.
+   horizontally past **`20 mm` (`container_displacement_limit_m=0.020`)**.
 
 Same-owner contacts are excluded, including robot self-contact and internal
 mechanics within one fixture.

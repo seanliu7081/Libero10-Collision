@@ -116,14 +116,15 @@ Under `scene-contact-v3`, geometry-level
 functional task contacts—tabletop support, compliant fingertip-only tabletop
 contact, finger grasps on manipulation targets, co-destination target–target
 contact, target contact with its own assigned destination cavity/support
-(including enclosed cavity walls and ceilings), benign gripper contact with an
-undisturbed open/drawer target container, and finger/hand manipulation of
-declared handles, knobs, and movable door/drawer panels—are exempted. All other
+(including stove burners, plates, and enclosed cavity floors, walls, and
+ceilings), benign gripper contact with an undisturbed (`<= 20 mm` horizontal
+shift) open/drawer target container, and finger/hand manipulation of declared
+handles, knobs, and movable door/drawer panels—are exempted. All other
 cross-object contacts count as collisions when contact normal force reaches at
 least **1.0 N** (`force_threshold_n=1.0`), or when the added obstacle or any
 distractor is displaced horizontally past **2 mm** (`0.002 m`) or rotated past
-**2°**, or when a movable container is shoved past **20 mm** or tilted past
-**5°**. See the [complete metric definition](docs/EVALUATION.md#collision-metric-and-validation-scope)
+**2°**, or when a movable destination container is shoved horizontally past
+**20 mm** (`0.020 m`). See the [complete metric definition](docs/EVALUATION.md#collision-metric-and-validation-scope)
 for full details; the metric version is `scene-contact-v3`.
 
 ## Data and reproducibility

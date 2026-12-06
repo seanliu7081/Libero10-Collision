@@ -18,7 +18,6 @@
       "model_queries"
     ],
     "container_displacement_limit_m": 0.02,
-    "container_tilt_limit_deg": 5.0,
     "displacement_threshold_m": 0.002,
     "efficiency_conditioning": "success_wo_collision",
     "force_threshold_n": 1.0,

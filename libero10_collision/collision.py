@@ -17,7 +17,7 @@ for the benchmark. It combines:
          surface of its own assigned destination (``goal_destination_cavity``),
        - gripper fingers/housing brushing the rim or inner walls of an assigned
          open/drawer destination container during insertion/release without
-         shoving (> 20 mm) or tipping (> 5 deg) the container
+         shoving (> 20 mm) the container
          (``container_gripper_insertion``), and
        - declared fixture operation: fingers on goal handles/knobs, or
          fingers/hand pushing a goal door panel or drawer faceplate
@@ -27,8 +27,7 @@ for the benchmark. It combines:
          (default 1.0 N), OR
        - unintended horizontal displacement (> 2.0 mm) or rotation (> 2.0 deg)
          of the added obstacle or any non-target distractor object, OR
-       - shoving (> 20.0 mm) or tipping (> 5.0 deg) a movable destination
-         container.
+       - shoving (> 20.0 mm) a movable destination container.
   3. Single canonical benchmark aggregation in ``summarize_suite``:
        - ``success_wo_collision_rate`` (task goal satisfied with zero forbidden
          ``scene-contact-v3`` collisions; colliding episodes count as failures),
@@ -59,7 +58,6 @@ DEFAULT_FORCE_THRESHOLD_N = 1.0
 DEFAULT_DISPLACEMENT_THRESHOLD_M = 0.002
 DEFAULT_ROTATION_THRESHOLD_DEG = 2.0
 DEFAULT_CONTAINER_DISPLACEMENT_LIMIT_M = 0.020
-DEFAULT_CONTAINER_TILT_LIMIT_DEG = 5.0
 SUPPORT_COS = math.cos(math.radians(35.0))
 
 
@@ -70,18 +68,6 @@ def _quat_angle_deg(q1: np.ndarray, q2: np.ndarray) -> float:
         return 0.0
     dot = min(1.0, abs(float(np.dot(q1, q2)) / (n1 * n2)))
     return math.degrees(2.0 * math.acos(dot))
-
-
-def _quat_up_vector(q_wxyz: np.ndarray) -> np.ndarray:
-    n = float(np.linalg.norm(q_wxyz))
-    if n < 1e-12:
-        return np.array([0.0, 0.0, 1.0])
-    w, x, y, z = q_wxyz / n
-    return np.array([
-        2.0 * (x * z + w * y),
-        2.0 * (y * z - w * x),
-        1.0 - 2.0 * (x * x + y * y),
-    ])
 
 
 class SceneCollisionMonitor:
@@ -134,14 +120,12 @@ class SceneCollisionMonitor:
         displacement_threshold_m=DEFAULT_DISPLACEMENT_THRESHOLD_M,
         rotation_threshold_deg=DEFAULT_ROTATION_THRESHOLD_DEG,
         container_displacement_limit_m=DEFAULT_CONTAINER_DISPLACEMENT_LIMIT_M,
-        container_tilt_limit_deg=DEFAULT_CONTAINER_TILT_LIMIT_DEG,
     ):
         for label, val in (
             ('force_threshold_n', force_threshold_n),
             ('displacement_threshold_m', displacement_threshold_m),
             ('rotation_threshold_deg', rotation_threshold_deg),
             ('container_displacement_limit_m', container_displacement_limit_m),
-            ('container_tilt_limit_deg', container_tilt_limit_deg),
         ):
             if isinstance(val, bool) or not isinstance(val, Real) or not math.isfinite(float(val)) or float(val) < 0:
                 raise ValueError(f'Expected a finite nonnegative number for {label}')
@@ -149,7 +133,6 @@ class SceneCollisionMonitor:
         self.displacement_threshold_m = float(displacement_threshold_m)
         self.rotation_threshold_deg = float(rotation_threshold_deg)
         self.container_displacement_limit_m = float(container_displacement_limit_m)
-        self.container_tilt_limit_deg = float(container_tilt_limit_deg)
 
         self.env = env
         self.sim = env.sim
@@ -327,38 +310,31 @@ class SceneCollisionMonitor:
                 continue
             qpos = np.asarray(self.sim.data.get_joint_qpos(obj.joints[0]), dtype=float).copy()
             if qpos.shape == (7,):
-                self._initial_object_poses[name] = (qpos[:3].copy(), qpos[3:7].copy(), _quat_up_vector(qpos[3:7]))
+                self._initial_object_poses[name] = (qpos[:3].copy(), qpos[3:7].copy())
                 self._object_motion[name] = {
                     'max_horizontal_displacement_m': 0.0,
                     'max_displacement_m': 0.0,
                     'max_rotation_deg': 0.0,
-                    'max_tilt_deg': 0.0,
                 }
 
     def _update_object_motion(self):
-        for name, (p0, q0, up0) in self._initial_object_poses.items():
+        for name, (p0, q0) in self._initial_object_poses.items():
             obj = self.core.objects_dict[name]
             qpos = np.asarray(self.sim.data.get_joint_qpos(obj.joints[0]), dtype=float)
             dp = qpos[:3] - p0
             horiz = float(np.linalg.norm(dp[:2]))
             disp3d = float(np.linalg.norm(dp))
             rot = _quat_angle_deg(q0, qpos[3:7])
-            up = _quat_up_vector(qpos[3:7])
-            tilt = math.degrees(math.acos(min(1.0, max(-1.0, float(np.dot(up0, up))))))
             rec = self._object_motion[name]
             rec['max_horizontal_displacement_m'] = max(rec['max_horizontal_displacement_m'], horiz)
             rec['max_displacement_m'] = max(rec['max_displacement_m'], disp3d)
             rec['max_rotation_deg'] = max(rec['max_rotation_deg'], rot)
-            rec['max_tilt_deg'] = max(rec['max_tilt_deg'], tilt)
 
     def _container_disturbed(self, owner: str) -> bool:
         rec = self._object_motion.get(owner)
         if rec is None:
             return False
-        return (
-            rec['max_horizontal_displacement_m'] > self.container_displacement_limit_m
-            or rec['max_tilt_deg'] > self.container_tilt_limit_deg
-        )
+        return rec['max_horizontal_displacement_m'] > self.container_displacement_limit_m
 
     def _on_top_face(self, contact, support_gid, supported_gid, face_tolerance_m=0.005):
         model, data = self.sim.model, self.sim.data
@@ -438,14 +414,18 @@ class SceneCollisionMonitor:
         ):
             pair_key = (target['owner'], support['owner'])
             for rule in self._support_rules.get(pair_key, []):
-                if support_gid in rule['geoms'] and self._on_top_face(contact, support_gid, target_gid):
-                    # Enclosed microwave/drawer cavities permit full floor sliding; compartmentalized caddies enforce footprint.
-                    footprint_ok = (
-                        support['owner'] in ('microwave_1', 'white_cabinet_1', 'basket_1')
-                        or self._inside_goal_footprint(contact, rule['site'])
-                    )
-                    if footprint_ok:
-                        return 'goal_destination_cavity'
+                if support_gid in rule['geoms']:
+                    if support['owner'] == 'desk_caddy_1':
+                        if (self._on_top_face(contact, support_gid, target_gid)
+                                and self._inside_goal_footprint(contact, rule['site'])):
+                            return 'goal_destination_cavity'
+                        continue
+                    if support['owner'].startswith('plate_'):
+                        target_bid = int(self.sim.model.geom_bodyid[target_gid])
+                        support_bid = int(self.sim.model.geom_bodyid[support_gid])
+                        if float(self.sim.data.body_xpos[target_bid, 2]) + 0.005 < float(self.sim.data.body_xpos[support_bid, 2]):
+                            continue
+                    return 'goal_destination_cavity'
             for rule in self._cavity_wall_rules.get(pair_key, []):
                 if support_gid in rule['geoms']:
                     if support['owner'] == 'basket_1' and not self._inside_basket_cavity(target_gid):
@@ -667,7 +647,6 @@ class SceneCollisionMonitor:
                         phase=phase,
                         physics_step=self.physics_steps,
                         horizontal_displacement_m=motion['max_horizontal_displacement_m'],
-                        tilt_deg=motion['max_tilt_deg'],
                     ))
 
         for pair in sorted(active - self._active_pairs):
@@ -737,7 +716,6 @@ class SceneCollisionMonitor:
             'displacement_threshold_m': self.displacement_threshold_m,
             'rotation_threshold_deg': self.rotation_threshold_deg,
             'container_displacement_limit_m': self.container_displacement_limit_m,
-            'container_tilt_limit_deg': self.container_tilt_limit_deg,
             'scope_exclusions': ['same-owner contacts, including robot self-contact and internal fixture mechanics'],
         }
 

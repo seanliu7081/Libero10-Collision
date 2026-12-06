@@ -107,6 +107,38 @@ def test_added_obstacle_force_and_sub_newton_displacement_both_count():
         assert pair_present(result, target, "collision_obstacle_1")
 
 
+def test_container_rocking_within_20mm_is_allowed_while_shoving_past_20mm_counts():
+    with load_episode("t00", 0, render_size=128) as (env, _, _):
+        joint = env.env.objects_dict["basket_1"].joints[0]
+        with SceneCollisionMonitor(env) as monitor:
+            pose = np.array(env.sim.data.get_joint_qpos(joint)).copy()
+            # Rock basket by ~8 deg with 8 mm horizontal shift (<= 20 mm) clear of table penetration: allowed.
+            angle = np.deg2rad(8.0)
+            dq = np.array([np.cos(angle / 2), np.sin(angle / 2), 0.0, 0.0])
+            w1, x1, y1, z1 = dq
+            w2, x2, y2, z2 = pose[3:7]
+            pose[0] += 0.008
+            pose[2] += 0.020
+            pose[3:7] = np.array([
+                w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+                w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+                w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+                w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+            ])
+            env.sim.data.set_joint_qpos(joint, pose)
+            monitor.sample_endpoint()
+            assert monitor.result(raw_goal_success=True)["scene_collision_free"]
+
+            # Shove basket horizontally past 20 mm (25 mm): counts as container_disturbed.
+            pose[0] += 0.017
+            env.sim.data.set_joint_qpos(joint, pose)
+            monitor.sample_endpoint()
+            shoved = monitor.result(raw_goal_success=True)
+            assert not shoved["scene_collision_free"]
+            assert not shoved["success_wo_collision"]
+            assert any(e.get("trigger") == "container_disturbed" for e in shoved["onset_events"])
+
+
 def test_monitor_preserves_dynamics_observations_and_solver_warmstart():
     trajectory = []
     with load_episode("t01", 0, render_size=128) as (env, _, _):
